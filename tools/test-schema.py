@@ -22,6 +22,11 @@ with tempfile.TemporaryDirectory() as tmp:
                                env=dict(env, MOE_NEXT_PUBLIC__PORT=bad), capture_output=True)
         if not check.returncode:
             raise SystemExit('accepted invalid port')
+    for bad in ['sqlite://', 'postgres://', 'mysql://invalid/registry']:
+        check = subprocess.run([BINARY, '--check-config'], cwd=tmp,
+                               env=dict(env, MOE_NEXT_DATABASE=bad), capture_output=True)
+        if not check.returncode:
+            raise SystemExit('accepted invalid database URL')
     file.write_text(sample + '\nunknown: true\n', encoding='utf-8')
     if not subprocess.run([BINARY, '--check-config'], cwd=tmp, env=env, capture_output=True).returncode:
         raise SystemExit('accepted unknown option')

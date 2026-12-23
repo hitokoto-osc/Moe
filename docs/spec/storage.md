@@ -1,10 +1,19 @@
 # Registry and ledger storage
 
-The executable [SQLite v1 schema](../../crates/moe-next/migrations/001.sql) is the column and key contract. UTC timestamps are integer seconds. Counts and revisions are checked signed 64-bit integers. Use local disk, WAL, synchronous FULL, bounded busy timeout, one serialized writer and BEGIN IMMEDIATE. Keep read connections read-only. Never copy a live main file without its WAL. Take consistent online backups of the whole database including audit and migration evidence.
+The [SeaORM entities](../../entity/src) and [sea-orm-migration history](../../migration/src) serve both SQLite and PostgreSQL. A single application process owns the bounded write queue for a database. UTC times are integer seconds. Counts and revisions use checked signed 64-bit integers. Back up the entire database, including audit and migration evidence.
+
+## Connection and schema lifecycle
+
+Set `database: sqlite://moe.db` in config.yml for local storage. For a PostgreSQL deployment inject `MOE_NEXT_DATABASE` through the deployment secret manager using the postgres:// scheme. Use a private endpoint, verified TLS (`sslmode=verify-full` with the deployment CA) and an account with schema migration permissions. Never log the URL. When upgrading a pre-SeaORM checkout, change a bare filename to the equivalent SQLite URL pointing at the **same** file. Verify a backup before starting.
+
+Startup runs the shared Migrator up to the latest version before accepting traffic. The first migration uses typed Table, ColumnDef, Index and ForeignKey builders for all twelve tables. It adopts matching phase A tables and partial indexes in place. The second migration adds a portable heartbeat sequence. The SeaORM history table `seaql_migrations` replaces SQLite user_version. Repeated up is a no-op. The [development workflow](../development/rust.md#database-changes) includes explicit up/down commands for disposable databases.
+
+- SQLite uses local disk, STRICT tables, WAL, synchronous FULL, a bounded busy timeout, read-only reader connections and immediate write transactions. The same transaction protects SQLite DDL and migration history. Never copy a live main file without its WAL.
+- PostgreSQL uses BIGINT, TEXT, the same checks and partial unique indexes, and SeaORM transactional migrations. A mutation locks the current node row for update. Unique constraints settle concurrent first inserts. Inventory, audit membership and heartbeat reads share a read-only repeatable-read snapshot. Future multi-scope settlement must lock rows in lexical order.
 
 ## Atomic mutations
 
-[Migration 002](../../crates/moe-next/migrations/002.sql) indexes command history. The upgrade transaction trims historical heartbeat receipts to the newest 32 per actor. Each subsequent heartbeat trims its own partition in the same transaction. The SQLite rowid breaks ties between writes within one second. Enrollment, grants and operator changes are retained permanently. The PostgreSQL adapter must provide an equivalent monotonic insertion sequence.
+[Migration 002](../../migration/src/m20261224_000002_heartbeat.rs) indexes command history and retains the newest 32 heartbeat receipts per actor. Only the SQLite upgrade reads legacy rowid order. New heartbeats increment an actor-local sequence and prune their own partition within the command transaction on either engine. Enrollment, grants and operator changes remain permanent.
 
 Address policy applies to pending, active and draining records. Historical retired endpoints remain readable after a CIDR change and cannot become targets again. Weight is a checked nonzero 16-bit value on both ingress and database readback.
 
@@ -20,6 +29,6 @@ Phase C freezes migration_manifests at a common hour T. Deduplicate inherited hi
 
 Coalesce status and open hourly_rollups after 5 s quiet, 60 s age or 500 keys. Recompute the last 48 h at ten past the hour by instance, generation and process start. Count only site counters, isolate resets and block gaps over two scrape intervals, uncovered restarts or queued tails. Never zero-fill. Seal a contiguous complete [W,B) at least 48 h old. Check old generation, watermark, overflow and all = sum(disjoint sites) for all scopes in one transaction. Re-read generation on uncertain commit. Publish after off-site receipt for the same generation. Keep 12 months of detail and prune only below every relevant watermark. Use approved unique corrections for late proven increments. Never reopen sealed hours.
 
-## PostgreSQL adapter contract
+## Switching engines
 
-Phase A ships SQLite only. Implement the same traits and keys on PostgreSQL with BIGINT seconds and counts, TEXT identifiers, CHECK constraints, partial unique indexes and schema versions in a migrations table. Use private TLS on 5432, serialize command keys and lock node and scope rows in lexical order with SELECT FOR UPDATE. Use a repeatable read transaction for related reads. Stop the writer, transfer a consistent full snapshot to an empty destination, compare row counts, totals by scope, generations, watermarks and manifest hashes and shadow read before enabling one writer and its backup chain. Reverse-sync new commits before rollback.
+Changing the URL selects a backend. The Migrator installs a schema and does not transfer existing records. Stop the writer, transfer a consistent full snapshot to an empty destination, compare row counts, totals by scope, generations, watermarks and manifest hashes and shadow read before enabling one writer and its backup chain. Reverse-sync new commits before rollback.

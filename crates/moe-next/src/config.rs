@@ -41,12 +41,46 @@ impl AdminOrigin {
     }
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, EnumString)]
+#[strum(serialize_all = "lowercase")]
+enum Driver {
+    Sqlite,
+    #[strum(serialize = "postgres", serialize = "postgresql")]
+    Postgres,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub struct DatabaseUrl(zeroize::Zeroizing<String>);
+impl TryFrom<String> for DatabaseUrl {
+    type Error = Error;
+    fn try_from(value: String) -> Result<Self> {
+        let url = Url::parse(&value).map_err(|_| Error::Invalid)?;
+        let driver = url.scheme().parse::<Driver>().map_err(|_| Error::Invalid)?;
+        if !value.starts_with(&format!("{}://", url.scheme()))
+            || url.cannot_be_a_base()
+            || url.fragment().is_some()
+            || (url.host().is_none() && url.path().is_empty())
+            || (matches!(driver, Driver::Postgres) && url.host().is_none())
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Self(zeroize::Zeroizing::new(value)))
+    }
+}
+impl DatabaseUrl {
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub public: Listener,
     pub internal: Listener,
-    pub database: PathBuf,
+    #[schemars(with = "String", regex(pattern = "^(sqlite|postgres|postgresql)://.+"))]
+    pub database: DatabaseUrl,
     pub security: Security,
 }
 #[derive(Deserialize, Serialize, JsonSchema)]

@@ -1,9 +1,11 @@
-mod sqlite;
+mod database;
+mod read;
+mod write;
 use crate::registry::{Proof, Result, model::*};
+pub use database::{Reader, open};
 use serde::Serialize;
-pub use sqlite::{Reader, open};
 
-#[derive(sqlx::FromRow, Serialize)]
+#[derive(sea_orm::FromQueryResult, Serialize)]
 pub struct Mark {
     scope: String,
     sealed_before: i64,
@@ -11,7 +13,7 @@ pub struct Mark {
     migration_id: String,
     manifest_hash: String,
 }
-#[derive(sqlx::FromRow, Serialize)]
+#[derive(sea_orm::FromQueryResult, Serialize)]
 pub struct Gap {
     node_id: String,
     site: String,

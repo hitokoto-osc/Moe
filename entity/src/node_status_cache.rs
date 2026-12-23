@@ -1,0 +1,21 @@
+use sea_orm::entity::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+#[sea_orm(table_name = "node_status_cache")]
+pub struct Model {
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub node_id: String,
+    pub heartbeat_at: Option<i64>,
+    pub version: Option<String>,
+    pub last_ok: Option<i64>,
+    pub down_since: Option<i64>,
+    pub as_of: Option<i64>,
+    pub payload: Option<String>,
+    pub durable_at: Option<i64>,
+    pub revision: i64,
+}
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
+
+impl ActiveModelBehavior for ActiveModel {}

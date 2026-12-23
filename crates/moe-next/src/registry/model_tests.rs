@@ -2,7 +2,8 @@ use super::{model::*, targets};
 
 #[test]
 fn closed_sets_parse_only_protocol_spellings() {
-    for role in [Role::Node, Role::Central, Role::Admin, Role::Viewer] {
+    use strum::IntoEnumIterator;
+    for role in Role::iter() {
         assert_eq!(role.to_string().parse::<Role>(), Ok(role));
     }
     assert!("Admin".parse::<Role>().is_err());

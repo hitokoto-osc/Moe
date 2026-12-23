@@ -35,11 +35,13 @@ def port():
 
 class Process(unittest.TestCase):
     fixture = False
+    postgres = None
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
+        self.database = (self.postgres.create() if self.postgres else "sqlite://moe.db")
         self.public = port()
         self.control = port()
         while self.public == self.control:
@@ -60,6 +62,8 @@ class Process(unittest.TestCase):
                    MOE_NEXT_SECURITY__CENTRAL_FINGERPRINT=self.central)
         if self.fixture:
             env["MOE_NEXT_SECURITY__ALLOWED_CIDR"] = "127.0.0.1/32"
+        if self.postgres:
+            env["MOE_NEXT_DATABASE"] = self.database
         program = "examples/fixture" if self.fixture else "moe-next"
         self.proc = subprocess.Popen([BIN / (program + EXE)], cwd=self.dir, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -85,12 +89,21 @@ class Process(unittest.TestCase):
             self.fail("credential in process output")
 
     def sql(self, statement):
+        if self.postgres:
+            return self.postgres.inspect(self.database, statement)
         db = sqlite3.connect(self.dir / "moe.db")
         try:
             with db:
                 return db.execute(statement).fetchall()
         finally:
             db.close()
+
+    def migrate(self, direction, count):
+        result = subprocess.run([BIN / ("migration" + EXE), direction], cwd=self.dir,
+                                env=dict(os.environ, MOE_NEXT_DATABASE=self.database),
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.decode().strip(), f"Applied migrations: {count}")
 
     def headers(self, role="admin", subject=None, fp=None):
         if not role:
@@ -146,6 +159,21 @@ class Process(unittest.TestCase):
 
 
 class Registry(Process):
+    def test_migration_roundtrip(self):
+        self.stop()
+        self.migrate("up", 2)
+        self.migrate("up", 2)
+        self.migrate("down", 1)
+        self.migrate("down", 0)
+        self.migrate("up", 2)
+        self.start()
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(2,)])
+        if not self.postgres:
+            tables = self.sql("PRAGMA table_list")
+            self.assertEqual(sum(row[-1] for row in tables), 12)
+        self.change(NODES, 0, self.manual())
+        self.assertEqual(self.get(NODES + "/n01")["revision"], 1)
+
     def test_reject_unknown_roles_duplicate_headers_and_invalid_csrf(self):
         for role in ("Admin", "node,admin", "anonymous"):
             self.get(NODES, role=role, expected=403)
@@ -178,17 +206,23 @@ class Registry(Process):
         self.assertEqual(self.sql("SELECT action,count(*) FROM command_log GROUP BY action ORDER BY action"),
                          [("create", 1), ("heartbeat", 32)])
         self.assertEqual(self.sql("SELECT command_key FROM command_log WHERE action='heartbeat' "
-                                  "ORDER BY rowid LIMIT 1"), [("heartbeat-8",)])
+                                  "ORDER BY heartbeat_seq LIMIT 1"), [("heartbeat-8",)])
+        if self.postgres:
+            self.stop()
+            self.start()
+            self.change(BEAT, 1, beat, role="node", key="heartbeat-39")
+            self.assertEqual(self.sql("SELECT count(*) FROM command_log"), [(33,)])
+            return
         # Exercise upgrade of an existing v1 database with more than one replay window.
         self.stop()
-        self.sql("DROP INDEX command_history")
-        self.sql("DROP INDEX command_by_action")
+        self.migrate("down", 1)
+        self.sql("DROP TABLE seaql_migrations")
         self.sql("PRAGMA user_version = 1")
         self.sql("INSERT INTO command_log SELECT actor,'older-' || command_key,digest,node_id,"
                  "action,reason,before_revision,after_revision,receipt,committed_at "
                  "FROM command_log WHERE action='heartbeat'")
         self.start()
-        self.assertEqual(self.sql("PRAGMA user_version"), [(2,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(2,)])
         self.assertEqual(self.sql("SELECT action,count(*) FROM command_log GROUP BY action ORDER BY action"),
                          [("create", 1), ("heartbeat", 32)])
         self.assertEqual(self.get(NODES + "/n01")["revision"], 1)
@@ -242,7 +276,7 @@ class Registry(Process):
         self.change(REG, 0, self.enrollment(), expected=403, subject="n02", **opts)
         self.change(REG, 0, self.enrollment(), expected=403, fp=self.central, **opts)
         self.change(REG, 0, self.enrollment(source_id="other"), expected=403, **opts)
-        self.assertEqual(self.sql("SELECT consumed_at FROM credential_grants"), [(None,)])
+        self.assertEqual(self.sql("SELECT count(consumed_at) FROM credential_grants"), [(0,)])
         result = self.change(REG, 0, self.enrollment(), expected=202, **opts)
         self.assertEqual(result, {"node_id": "n01", "revision": 1, "state": "pending"})
         self.assertEqual(self.change(REG, 0, self.enrollment(), expected=202, **opts), result)
@@ -286,7 +320,8 @@ class Registry(Process):
         self.start()
         self.assertEqual(self.get(url)["state"], "retired")
         self.assertEqual(self.sql("SELECT count(*) FROM command_log"), [(4,)])
-        self.assertEqual(self.sql("PRAGMA journal_mode"), [("wal",)])
+        if not self.postgres:
+            self.assertEqual(self.sql("PRAGMA journal_mode"), [("wal",)])
         self.assertEqual(self.get(ADMIN + "/watermarks"), [])
         self.assertEqual(self.get(ADMIN + "/gaps"), [])
 
@@ -296,6 +331,21 @@ class Registry(Process):
         self.get(SD, expected=503, role="central")
         self.get(SD, expected=503, role="node")
         self.get("/healthz", public=True)
+
+    def test_clone_failure_rolls_back_consumption_and_audit(self):
+        self.change(NODES, 0, self.manual())
+        clone = self.enrollment(node_id="n02", source_id="disk-02", snapshot_addr="10.24.0.2:9443")
+        token = secrets.token_hex(32)
+        leaf = secrets.token_hex(32)
+        grant = {k: clone[k] for k in ("node_id", "source_id", "instance_id", "snapshot_addr", "reason")}
+        grant.update(auth_fp=leaf, token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                     expires_at=int(time.time()) + 300)
+        self.change(ADMIN + "/grants", 0, grant)
+        self.change(REG, 0, clone, role="node", subject="n02", fp=leaf, expected=409,
+                    extra={"Authorization": "Bearer " + token})
+        self.assertEqual(self.sql("SELECT count(consumed_at) FROM credential_grants"), [(0,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM node_credentials"), [(1,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM command_log"), [(2,)])
 
     @unittest.skipIf(os.name == "nt", "POSIX SIGTERM")
     def test_sigterm(self):

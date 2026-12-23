@@ -4,7 +4,7 @@ public:
 internal:
   host: 127.0.0.1
   port: 8081
-database: moe.db
+database: sqlite://moe.db
 security:
   origin: https://control.example.invalid
   allowed_cidr: 10.24.0.0/16

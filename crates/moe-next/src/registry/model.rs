@@ -72,24 +72,7 @@ impl TryFrom<i64> for Revision {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, sqlx::Type, EnumString)]
-#[strum(serialize_all = "snake_case")]
-#[serde(rename_all = "snake_case")]
-#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
-pub enum Mode {
-    EdgePush,
-    CentralScrape,
-}
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, sqlx::Type, EnumString)]
-#[strum(serialize_all = "snake_case")]
-#[serde(rename_all = "snake_case")]
-#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
-pub enum Lifecycle {
-    Pending,
-    Active,
-    Draining,
-    Retired,
-}
+pub use entity::{AuditKind, Lifecycle, Mode};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,22 +162,6 @@ pub enum Action {
     Delete(Note),
     Rotate(Rotation),
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, sqlx::Type)]
-#[strum(serialize_all = "snake_case")]
-#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
-pub enum AuditKind {
-    Grant,
-    Register,
-    Create,
-    Heartbeat,
-    Patch,
-    Approve,
-    Drain,
-    Resume,
-    Retire,
-    Delete,
-    Rotate,
-}
 impl Action {
     pub fn audit(&self) -> (AuditKind, &Reason) {
         use AuditKind::*;
@@ -213,7 +180,7 @@ impl Action {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Serialize, Display, EnumString, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Display, EnumString, PartialEq, Eq, strum::EnumIter)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Role {
@@ -256,28 +223,18 @@ pub struct Receipt {
     pub state: Lifecycle,
 }
 
-#[derive(Clone, Serialize, sqlx::FromRow)]
+#[derive(Clone, Serialize)]
 pub struct Node {
-    #[sqlx(try_from = "String")]
     pub node_id: NodeId,
-    #[sqlx(try_from = "i64")]
     pub revision: Revision,
-    #[sqlx(try_from = "String")]
     pub name: Label,
-    #[sqlx(try_from = "String")]
     pub region: Label,
-    #[sqlx(try_from = "String")]
     pub server_id: NodeId,
-    #[sqlx(try_from = "String")]
     pub source_id: NodeId,
-    #[sqlx(try_from = "String")]
     pub instance_id: Instance,
-    #[sqlx(try_from = "String")]
     pub auth_fp: Fingerprint,
-    #[sqlx(try_from = "Address")]
     pub snapshot_addr: SocketAddrV4,
     pub mode: Mode,
-    #[sqlx(try_from = "u16")]
     pub weight: NonZeroU16,
     pub public: bool,
     pub state: Lifecycle,
@@ -289,17 +246,7 @@ pub struct Node {
     pub version: Option<String>,
     pub last_ok: Option<i64>,
     pub durable_at: Option<i64>,
-    #[sqlx(default)]
     pub offline: bool,
-}
-#[derive(sqlx::Type)]
-#[sqlx(transparent)]
-struct Address(String);
-impl TryFrom<Address> for SocketAddrV4 {
-    type Error = std::net::AddrParseError;
-    fn try_from(addr: Address) -> std::result::Result<Self, Self::Error> {
-        addr.0.parse()
-    }
 }
 impl Node {
     pub fn target(&self) -> SocketAddr {

@@ -9,7 +9,7 @@
 | 127.0.0.1:8081 | `/internal/registry/*` and `/internal/sd/targets` | Private verified machine identities. Future `/internal/write` and `/metrics` require independent authorization. |
 | same loopback control listener | `/admin/api/v1/*` and `/admin/ui` | Private browser gateway, separate viewer and admin roles. No counter editor. |
 
-Bind both sockets before serving. A failed listener cancels its sibling. On SIGINT or SIGTERM stop accepting, drain HTTP work with a deadline, then drain the bounded write channel and drop logging last. Run exactly one process per local SQLite file. A command receives a reply only after commit. A disconnected client can retry the same key. Discovery and admin previews read a consistent committed revision set per query. Downstream schedulers must consume this same set, including draining nodes through tail confirmation. Connectivity never mutates membership.
+Bind both sockets before serving. A failed listener cancels its sibling. On SIGINT or SIGTERM stop accepting, drain HTTP work with a deadline, then drain the bounded write channel and drop logging last. Run exactly one writer process per registry database. Both SQLite and PostgreSQL use the same [SeaORM migration history](storage.md). A command receives a reply only after commit. A disconnected client can retry the same key. Discovery and admin previews read a consistent committed revision set per query. Downstream schedulers must consume this same set, including draining nodes through tail confirmation. Connectivity never mutates membership.
 
 ## Deployment
 

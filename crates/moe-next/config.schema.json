@@ -4,7 +4,8 @@
   "type": "object",
   "properties": {
     "database": {
-      "type": "string"
+      "type": "string",
+      "pattern": "^(sqlite|postgres|postgresql)://.+"
     },
     "internal": {
       "$ref": "#/$defs/Listener"

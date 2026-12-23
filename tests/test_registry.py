@@ -1,0 +1,284 @@
+"""Offline process tests. Each case has a fresh database and disposable identities."""
+import concurrent.futures
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "target/debug"
+EXE = ".exe" if os.name == "nt" else ""
+ADMIN = "/admin/api/v1"
+NODES = ADMIN + "/nodes"
+SD = "/internal/sd/targets"
+REG = "/internal/registry/register"
+BEAT = "/internal/registry/heartbeat"
+ORIGIN = "https://control.example.invalid"
+INSTANCE = "0123456789abcdef0123456789abcdef"
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class Process(unittest.TestCase):
+    fixture = False
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.public = port()
+        self.control = port()
+        while self.public == self.control:
+            self.control = port()
+        self.key, self.session, self.central = (secrets.token_hex(32) for _ in range(3))
+        self.fp = secrets.token_hex(32)
+        self.addr = "127.0.0.1:9443" if self.fixture else "10.24.0.1:9443"
+        sample = (ROOT / "crates/moe-next/config.example.yml").read_text(encoding="utf-8")
+        (self.dir / "config.yml").write_text(sample, encoding="utf-8")
+        self.start()
+        self.addCleanup(self.stop)
+        self.csrf = self.get(ADMIN + "/session")["csrf_token"]
+
+    def start(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
+        env.update(MOE_NEXT_GATEWAY_KEY=self.key, MOE_NEXT_PUBLIC__PORT=str(self.public),
+                   MOE_NEXT_INTERNAL__PORT=str(self.control),
+                   MOE_NEXT_SECURITY__CENTRAL_FINGERPRINT=self.central)
+        if self.fixture:
+            env["MOE_NEXT_SECURITY__ALLOWED_CIDR"] = "127.0.0.1/32"
+        program = "examples/fixture" if self.fixture else "moe-next"
+        self.proc = subprocess.Popen([BIN / (program + EXE)], cwd=self.dir, env=env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for _ in range(200):
+            if self.proc.poll() is not None:
+                self.proc.communicate()
+                self.fail("process exited during startup")
+            try:
+                self.get("/healthz", public=True)
+                if self.fixture:
+                    self.fp = self.proc.stdout.readline().decode().strip()
+                return
+            except OSError:
+                time.sleep(.03)
+        self.stop()
+        self.fail("startup timed out")
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+        out, err = self.proc.communicate(timeout=15)
+        if self.key.encode() in out + err:
+            self.fail("credential in process output")
+
+    def sql(self, statement):
+        db = sqlite3.connect(self.dir / "moe.db")
+        try:
+            with db:
+                return db.execute(statement).fetchall()
+        finally:
+            db.close()
+
+    def headers(self, role="admin", subject=None, fp=None):
+        if not role:
+            return {}
+        h = {"X-Moe-Gateway-Key": self.key, "X-Moe-Subject": subject or
+             ("n01" if role == "node" else "operator"), "X-Moe-Role": role}
+        if role in ("admin", "viewer"):
+            h["X-Moe-Session"] = self.session
+        else:
+            h["X-Moe-Fingerprint"] = fp or (self.central if role == "central" else self.fp)
+        return h
+
+    def req(self, method, path, expected=200, data=None, public=False, role="admin",
+            subject=None, fp=None, extra=None, raw=False):
+        headers = self.headers(role, subject, fp)
+        headers.update(extra or {})
+        conn = http.client.HTTPConnection("127.0.0.1", self.public if public else self.control, timeout=6)
+        try:
+            body = None
+            if data is not None:
+                body = json.dumps(data)
+                headers["Content-Type"] = "application/json"
+            conn.request(method, path, body, headers)
+            response = conn.getresponse()
+            payload = response.read()
+            self.assertEqual(response.status, expected, f"{method} {path} status")
+            if raw or not payload:
+                return payload
+            self.assertIn("application/json", response.getheader("Content-Type", ""))
+            return json.loads(payload)
+        finally:
+            conn.close()
+
+    def get(self, path, **opts):
+        return self.req("GET", path, **opts)
+
+    def change(self, path, rev, data, method="POST", key=None, extra=None, **opts):
+        h = {"Idempotency-Key": key or secrets.token_hex(16), "Origin": ORIGIN,
+             "X-CSRF-Token": self.csrf}
+        if rev is not None:
+            h["If-Match"] = f'"{rev}"'
+        h.update(extra or {})
+        return self.req(method, path, data=data, extra=h, **opts)
+
+    def enrollment(self, **fields):
+        e = dict(node_id="n01", name="Taipei 01", region="TW", server_id="tw01",
+                 instance_id=INSTANCE, source_id="disk-01", snapshot_addr=self.addr,
+                 mode="edge_push", weight=1, public=True, reason="install")
+        return e | fields
+
+    def manual(self, **fields):
+        return dict(self.enrollment(**fields), auth_fp=self.fp)
+
+
+class Registry(Process):
+    def test_routes_auth_csrf_and_shell(self):
+        self.get(NODES, expected=404, public=True)
+        self.get(SD, expected=404, public=True)
+        self.get("/v2/statistic", public=True, expected=503)
+        self.get("/admin/ui", expected=401, role=None)
+        self.get("/admin/ui", expected=307)
+        self.get(SD, role="admin", expected=403)
+        self.get(SD, role="central", fp=self.fp, expected=403)
+        self.get(NODES, role="node", expected=403)
+        self.get(NODES, role="viewer")
+        self.change(NODES, 0, self.manual(), expected=403, role="viewer")
+        for extra in ({"Origin": "https://invalid.test"}, {"X-CSRF-Token": ""},
+                      {"X-Moe-Session": "other"}):
+            self.change(NODES, 0, self.manual(), extra=extra, expected=403)
+        if (ROOT / "webui/dist/client/_shell.html").exists():
+            page = self.get("/admin/ui/", raw=True)
+            assets = re.findall(rb'/admin/ui/assets/[\w.-]+\.(?:css|js)', page)
+            self.assertGreaterEqual(len(set(assets)), 2)
+            for url in set(assets):
+                self.assertTrue(self.get(url.decode(), raw=True))
+                self.get(url.decode(), role=None, expected=401)
+        else:
+            self.get("/admin/ui/", expected=503)
+
+    def test_enrollment_replay_clone_and_heartbeat(self):
+        secret = secrets.token_hex(32)
+        grant = {k: self.enrollment()[k] for k in
+                 ("node_id", "source_id", "instance_id", "snapshot_addr", "reason")}
+        grant.update(auth_fp=self.fp, token_hash=hashlib.sha256(secret.encode()).hexdigest(),
+                     expires_at=int(time.time()) + 300)
+        self.change(ADMIN + "/grants", 0, grant)
+        opts = dict(role="node", extra={"Authorization": "Bearer " + secret}, key="register-1")
+        self.change(REG, 0, self.enrollment(), expected=403, subject="n02", **opts)
+        self.change(REG, 0, self.enrollment(), expected=403, fp=self.central, **opts)
+        self.change(REG, 0, self.enrollment(source_id="other"), expected=403, **opts)
+        self.assertEqual(self.sql("SELECT consumed_at FROM credential_grants"), [(None,)])
+        result = self.change(REG, 0, self.enrollment(), expected=202, **opts)
+        self.assertEqual(result, {"node_id": "n01", "revision": 1, "state": "pending"})
+        self.assertEqual(self.change(REG, 0, self.enrollment(), expected=202, **opts), result)
+        self.change(REG, 0, self.enrollment(name="other"), expected=409, **opts)
+        self.change(REG, 0, self.enrollment(), expected=412, **(opts | {"key": "register-2"}))
+        self.assertEqual(self.get(SD, role="node"), [])
+        self.assertEqual(self.get(SD, role="central"), [])
+        clone = self.manual(node_id="n02", source_id="disk-02", snapshot_addr="10.24.0.2:9443")
+        clone["auth_fp"] = secrets.token_hex(32)
+        self.change(NODES, 0, clone, expected=409)
+        self.assertEqual(self.sql("SELECT count(*) FROM node_credentials"), [(1,)])
+        heartbeat = dict(node_id="n01", instance_id=INSTANCE, version="3.0.1", reason="tick")
+        self.change(BEAT, 1, heartbeat, role="node", fp=self.central, expected=403)
+        self.change(BEAT, 1, heartbeat, role="node")
+        self.assertEqual(self.get(NODES + "/n01")["version"], "3.0.1")
+        self.assertEqual(self.sql("SELECT count(*) FROM command_log"), [(3,)])
+        if secret in str(self.sql("SELECT * FROM command_log")):
+            self.fail("bootstrap secret in audit")
+
+    def test_changes_are_atomic_and_persistent(self):
+        self.change(NODES, None, self.manual(), expected=428)
+        self.change(NODES, 0, self.manual(), extra={"Idempotency-Key": ""}, expected=400)
+        for data in [self.manual(weight=0), self.manual(node_id="a/b"),
+                     self.manual(snapshot_addr="8.8.8.8:9443"), self.manual(snapshot_addr="10.24.0.2:80")]:
+            self.change(NODES, 0, data, expected=400)
+        self.change(NODES, 0, self.manual())
+        url = NODES + "/n01"
+        patch = dict(name="Changed", region="TW", public=False, weight=2, reason="update")
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda _: self.change(url, 1, patch, "PATCH", key="parallel"), range(6)))
+        self.assertTrue(all(r["revision"] == 2 for r in results))
+        self.assertEqual(self.change(url, 1, patch, "PATCH", expected=412)["revision"], 2)
+        self.change(url + "/drain", 2, {"reason": "test"}, expected=409)
+        self.change(url + "/approve", 2, {"reason": "test", "source_verified": True}, expected=503)
+        self.change(url + "/rotate", 2, {"reason": "renew", "auth_fp": self.central})
+        self.get(SD, role="node")
+        self.sql("UPDATE node_credentials SET expires_at=0 WHERE expires_at IS NOT NULL")
+        self.get(SD, role="node", expected=403)
+        self.change(url, 3, {"reason": "cancel"}, method="DELETE")
+        self.stop()
+        self.start()
+        self.assertEqual(self.get(url)["state"], "retired")
+        self.assertEqual(self.sql("SELECT count(*) FROM command_log"), [(4,)])
+        self.assertEqual(self.sql("PRAGMA journal_mode"), [("wal",)])
+        self.assertEqual(self.get(ADMIN + "/watermarks"), [])
+        self.assertEqual(self.get(ADMIN + "/gaps"), [])
+
+    def test_sd_does_not_clear_on_failure(self):
+        self.change(NODES, 0, self.manual())
+        self.sql("DROP TABLE node_registry")
+        self.get(SD, expected=503, role="central")
+        self.get(SD, expected=503, role="node")
+        self.get("/healthz", public=True)
+
+    @unittest.skipIf(os.name == "nt", "POSIX SIGTERM")
+    def test_sigterm(self):
+        self.proc.send_signal(signal.SIGTERM)
+        self.assertEqual(self.proc.wait(timeout=12), 0)
+
+
+class Preflight(Process):
+    fixture = True
+
+    def exercise(self, mode):
+        self.change(NODES, 0, self.manual(mode=mode))
+        url = NODES + "/n01"
+        approval = dict(reason="verified provenance", source_verified=True)
+        self.change(url + "/approve", 1, dict(approval, source_verified=False), expected=409)
+        (self.dir / "pending").touch()
+        self.change(url + "/approve", 1, approval, expected=409)
+        (self.dir / "pending").unlink()
+        self.change(url + "/approve", 1, approval, key="approval")
+        self.sql("UPDATE node_status_cache SET heartbeat_at=0")
+        self.assertTrue(self.get(url)["offline"])
+        edge = mode == "edge_push"
+        target = "127.0.0.1:9108" if edge else self.addr
+        groups = [{"targets": [target], "labels": {
+            "__meta_moe_node_id": "n01", "__meta_moe_mode": mode}}]
+        role = "node" if edge else "central"
+        self.assertEqual(self.get(SD, role=role), groups)
+        self.assertEqual(self.get(ADMIN + "/targets" + ("?node_id=n01" if edge else "")), groups)
+        self.assertEqual(self.get(SD, role="central" if edge else "node"), [])
+        note = dict(reason="maintenance")
+        self.change(url + "/drain", 2, note)
+        self.assertEqual(self.get(SD, role=role), groups)
+        self.change(url + "/resume", 3, note)
+        self.change(url + "/drain", 4, note)
+        self.change(url + "/retire", 5, dict(note, traffic_stopped=True, tail_confirmed=False), expected=409)
+        self.change(url + "/retire", 5, dict(note, traffic_stopped=True, tail_confirmed=True))
+        self.assertEqual(self.get(SD, role=role), [])
+        self.change(url + "/resume", 6, note, expected=409)
+        self.assertEqual(self.change(url + "/approve", 1, approval, key="approval")["revision"], 2)
+        self.assertEqual(self.sql("SELECT count(*) FROM command_log"), [(6,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM node_registry WHERE valid_to IS NULL"), [(1,)])
+
+    def test_edge(self):
+        self.exercise("edge_push")
+
+    def test_central(self):
+        self.exercise("central_scrape")

@@ -18,4 +18,4 @@ python tools/test-schema.py
 python -m unittest discover -s tests -v
 ```
 
-See [architecture](../spec/architecture.md), [service discovery](../spec/service-discovery-protocol.md) and [storage](../spec/storage.md).
+For the embedded console, run the [SPA build](../spec/architecture.md#embedded-admin-application) before compiling Rust. The example binary used in the test suite binds loopback port 9443 for its temporary snapshot peer. Run those tests serially. See [service discovery](../spec/service-discovery-protocol.md) and [storage](../spec/storage.md).

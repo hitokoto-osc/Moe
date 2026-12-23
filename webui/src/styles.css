@@ -1,0 +1,130 @@
+@import "tailwindcss";
+@theme {
+    --color-primary: #09675f;
+    --color-primary-foreground: white;
+    --color-background: white;
+    --color-foreground: #172b39;
+    --color-muted-foreground: #526779;
+    --color-accent: #eff6f5;
+    --color-secondary: #f0f5f7;
+    --color-secondary-foreground: #465f71;
+    --color-border: #dfe7eb;
+    --color-input: #d4dfe5;
+    --color-ring: #0f988b;
+    --color-destructive: #b42335;
+}
+@layer base {
+    * {
+        border-color: var(--color-border);
+    }
+    body {
+        background: #f6f8fa;
+        color: var(--color-foreground);
+        font:
+            14px/1.5 system-ui,
+            "Microsoft YaHei",
+            sans-serif;
+    }
+    header {
+        background: white;
+        border-bottom: 1px solid var(--color-border);
+    }
+    h2 {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        font-weight: 650;
+        font-size: 16px;
+    }
+    small {
+        display: block;
+        font-size: 12px;
+        margin-top: 4px;
+        color: #607384;
+    }
+    button,
+    select {
+        cursor: pointer;
+    }
+    button:disabled {
+        cursor: default;
+    }
+    select {
+        background: white;
+        border: 1px solid var(--color-input);
+        border-radius: 7px;
+        padding: 0 12px;
+        height: 36px;
+        font-size: 13px;
+    }
+    details {
+        border-top: 1px solid #e7edf1;
+    }
+    details[open] summary > svg {
+        transform: rotate(180deg);
+    }
+    label > input:not([type="checkbox"]),
+    label > select {
+        display: block;
+        width: 100%;
+        margin-top: 5px;
+    }
+    input[type="checkbox"] {
+        accent-color: var(--color-primary);
+    }
+}
+.container-shell {
+    max-width: 1290px;
+    width: 94%;
+    margin-inline: auto;
+}
+.card {
+    background: white;
+    border: 1px solid #dfe7eb;
+    border-radius: 14px;
+    box-shadow: 0 2px 4px #18354303;
+}
+.stat {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 17px 20px;
+}
+.stat:hover,
+.stat[aria-pressed="true"] {
+    border-color: var(--color-primary);
+}
+.stat strong {
+    font-size: 27px;
+    font-weight: 600;
+}
+.stat span {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 550;
+    background: transparent;
+}
+i {
+    display: inline-block;
+    height: 7px;
+    width: 7px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.active {
+    background: #e1f6ef;
+    color: #08735d;
+}
+.pending {
+    background: #fff4d9;
+    color: #965805;
+}
+.draining {
+    background: #edeaff;
+    color: #6043b0;
+}
+.retired {
+    background: #eef2f7;
+    color: #576b80;
+}

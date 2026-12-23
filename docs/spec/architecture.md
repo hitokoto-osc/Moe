@@ -15,6 +15,21 @@ Bind both sockets before serving. A failed listener cancels its sibling. On SIGI
 
 Build `cargo build --locked --release`. Copy `crates/moe-next/config.example.yml` to `config.yml` in the working directory. Overrides use double underscores, e.g. `MOE_NEXT_PUBLIC__PORT`. Use a dedicated service account, local persistent volume and private network namespace shared only with the trusted gateway. Provision `MOE_NEXT_GATEWAY_KEY` as 32 random bytes encoded in lower-case hex via a secret manager. Supply the probe client certificate chain and private key together as PEM in `MOE_NEXT_PROBE_PEM` and configure the private CA file and allowed private CIDR before approval. Without probe credentials enrollment stays pending. Never expose the raw control socket. Follow the [identity contract](service-discovery-protocol.md) before opening gateway routes. The existing Go container build remains independent.
 
+## Embedded admin application
+
+The independent `webui/` project uses [TanStack Start SPA mode](https://tanstack.com/start/latest/docs/framework/react/guide/spa-mode), React, strict TypeScript, Tailwind CSS and shadcn/ui. Build the route tree and static shell before checking types. Run these commands from the root with Node 24 and npm.
+
+```sh
+npm --prefix webui ci
+npm --prefix webui run build
+npm --prefix webui run typecheck
+cargo build --release --locked
+```
+
+The Rust build script embeds `webui/dist/client/_shell.html` and its hashed assets under `/admin/ui/`. The slashless entry redirects there. No Node server is needed. The authenticated asset handler serves only compiled files. Script hashes in CSP are computed from the generated shell. Radix uses runtime styles for dialogs. An offline Rust-only build without the shell returns 503 on the UI route and keeps the API available.
+
+The same-origin client validates responses with Zod. It loads session, inventory, watermark and gap views from `/admin/api/v1` every 30 seconds. Previews use the same discovery filter as the selected collector. Each dialog keeps the revision it opened with and sends its reason, CSRF header and a stable key for retries of the same request. On 412 refresh and review before resubmitting. The [protocol](service-discovery-protocol.md) defines privileges, grant provisioning and endpoint schemas.
+
 ## Subsequent contracts
 
 Phase B polls private HTTPS `:9443/snapshot` every 6 s with bounded concurrency and archives UTC anchors immediately. Publish an immutable, node-ID ordered view of public nodes. Keep children and child_status aligned, merge all six allowed hosts from the first sample, compare semver, clear recovered failures and stamp merge completion in milliseconds. Preserve legacy CORS, the 30 minute cache, HTTP 200 code -1 on miss and code 200 with zeroes and empty lists for a completed all-down round.

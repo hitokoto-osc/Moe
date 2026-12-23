@@ -105,3 +105,9 @@ build/
 !.yarn/sdks
 !.yarn/versions
 .pnp.*
+
+/target/
+/config.yml
+*.db-wal
+*.db-shm
+__pycache__/

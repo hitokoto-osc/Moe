@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "database": {
+      "type": "string"
+    },
+    "internal": {
+      "$ref": "#/$defs/Listener"
+    },
+    "public": {
+      "$ref": "#/$defs/Listener"
+    },
+    "security": {
+      "$ref": "#/$defs/Security"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "public",
+    "internal",
+    "database",
+    "security"
+  ],
+  "$defs": {
+    "Listener": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "format": "ip"
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "port"
+      ]
+    },
+    "Security": {
+      "type": "object",
+      "properties": {
+        "allowed_cidr": {
+          "type": "string"
+        },
+        "central_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "type": "string"
+        },
+        "probe_ca": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "allowed_cidr"
+      ]
+    }
+  }
+}

@@ -1,7 +1,30 @@
 import { z } from "zod";
-export const states = ["active", "pending", "draining", "retired"] as const;
-export type Status = (typeof states)[number];
-const mode = z.enum(["edge_push", "central_scrape"]);
+export enum Status {
+    Active = "active",
+    Pending = "pending",
+    Draining = "draining",
+    Retired = "retired",
+}
+export enum Role {
+    Viewer = "viewer",
+    Admin = "admin",
+}
+export enum Action {
+    Create = "create",
+    Edit = "edit",
+    Approve = "approve",
+    Rotate = "rotate",
+    Drain = "drain",
+    Resume = "resume",
+    Delete = "delete",
+    Retire = "retire",
+}
+export enum Mode {
+    EdgePush = "edge_push",
+    CentralScrape = "central_scrape",
+}
+export const mode = z.enum(Mode);
+export const states = Object.values(Status);
 const identity = {
     node_id: z.string(),
     instance_id: z.string(),
@@ -21,7 +44,7 @@ const row = z.object({
     ...identity,
     ...edit,
     revision: z.number().int(),
-    state: z.enum(states),
+    state: z.enum(Status),
     offline: z.boolean(),
     heartbeat_at: z.number().nullable(),
     version: z.string().nullable(),
@@ -31,7 +54,7 @@ const row = z.object({
 export type NodeRow = z.infer<typeof row>;
 const session = z.object({
     subject: z.string(),
-    role: z.enum(["viewer", "admin"]),
+    role: z.enum(Role),
     csrf_token: z.string(),
 });
 const mark = z.object({
@@ -53,16 +76,16 @@ const patch = z.object({ ...edit, reason: z.string() });
 const create = patch.extend(identity);
 type Why = { reason: string };
 export type Mutation =
-    | { action: "create"; data: z.infer<typeof create> }
-    | { action: "edit"; data: z.infer<typeof patch> }
-    | { action: "approve"; data: Why & { source_verified: boolean } }
+    | { action: Action.Create; data: z.infer<typeof create> }
+    | { action: Action.Edit; data: z.infer<typeof patch> }
+    | { action: Action.Approve; data: Why & { source_verified: boolean } }
     | {
-          action: "retire";
+          action: Action.Retire;
           data: Why & { traffic_stopped: boolean; tail_confirmed: boolean };
       }
-    | { action: "rotate"; data: Why & { auth_fp: string } }
-    | { action: "delete" | "drain" | "resume"; data: Why };
-export type Action = Mutation["action"];
+    | { action: Action.Rotate; data: Why & { auth_fp: string } }
+    | { action: Action.Delete | Action.Drain | Action.Resume; data: Why };
+
 const errors: Record<number, string> = {
     400: "请核对必填字段、地址范围及格式。",
     401: "登录已过期，请重新登录。",
@@ -112,16 +135,18 @@ export function commit(
 ) {
     const { action, data } = change;
     const suffix =
-        action === "create"
+        action === Action.Create
             ? ""
             : "/" +
               encodeURIComponent(node?.node_id ?? "") +
-              (["edit", "delete"].includes(action) ? "" : "/" + action);
+              ([Action.Edit, Action.Delete].includes(action)
+                  ? ""
+                  : "/" + action);
     return request("nodes" + suffix, receipt, {
         method:
-            action === "edit"
+            action === Action.Edit
                 ? "PATCH"
-                : action === "delete"
+                : action === Action.Delete
                   ? "DELETE"
                   : "POST",
         headers: {

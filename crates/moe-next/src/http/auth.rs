@@ -1,82 +1,129 @@
 use super::{Control, error::HttpError};
-use crate::registry::{Error, Result, model::*};
+use crate::{
+    config::AdminOrigin,
+    registry::{Error, Result, model::*},
+};
 use axum::{
     Json,
     extract::{FromRequest, FromRequestParts, Request},
-    http::{HeaderMap, request::Parts},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, header, request::Parts},
 };
+use headers::{Authorization, ETag, HeaderMapExt, authorization::Bearer};
 use hmac::{Hmac, Mac};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
+const GATEWAY_KEY: HeaderName = HeaderName::from_static("x-moe-gateway-key");
+const SUBJECT: HeaderName = HeaderName::from_static("x-moe-subject");
+const ROLE: HeaderName = HeaderName::from_static("x-moe-role");
+const FINGERPRINT: HeaderName = HeaderName::from_static("x-moe-fingerprint");
+const SESSION: HeaderName = HeaderName::from_static("x-moe-session");
+const CSRF: HeaderName = HeaderName::from_static("x-csrf-token");
+const IDEMPOTENCY: HeaderName = HeaderName::from_static("idempotency-key");
+
+/// Authentication fields are singletons. Never select one of several values.
+fn single(h: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
+    let mut values = h.get_all(name).iter();
+    let value = values.next()?;
+    (!value.is_empty() && values.next().is_none()).then_some(value)
+}
+fn text(h: &HeaderMap, name: HeaderName) -> Result<&str> {
+    single(h, name)
+        .and_then(|s| s.to_str().ok())
+        .ok_or(Error::Unauthorized)
+}
+
+struct SecretBytes(Zeroizing<[u8; 32]>);
+impl TryFrom<&str> for SecretBytes {
+    type Error = Error;
+    fn try_from(raw: &str) -> Result<Self> {
+        let mut key = Zeroizing::new([0; 32]);
+        hex::decode_to_slice(raw, key.as_mut()).map_err(|_| Error::Invalid)?;
+        let encoded = Zeroizing::new(hex::encode(key.as_ref()));
+        if !bool::from(raw.as_bytes().ct_eq(encoded.as_bytes())) {
+            return Err(Error::Invalid);
+        }
+        Ok(Self(key))
+    }
+}
 pub struct Gateway {
-    pub key: Fingerprint,
-    pub origin: String,
-    pub central: Option<Fingerprint>,
+    key: SecretBytes,
+    origin: AdminOrigin,
+    central: Option<Fingerprint>,
 }
-fn header<'a>(h: &'a HeaderMap, k: &str) -> Option<&'a str> {
-    let mut values = h.get_all(k).iter();
-    let v = values.next()?.to_str().ok()?;
-    if v.is_empty() || values.next().is_some() {
-        None
-    } else {
-        Some(v)
+impl Gateway {
+    pub fn new(
+        raw: Zeroizing<String>,
+        origin: AdminOrigin,
+        central: Option<Fingerprint>,
+    ) -> Result<Self> {
+        Ok(Self {
+            key: SecretBytes::try_from(raw.as_str())?,
+            origin,
+            central,
+        })
+    }
+    fn identity(&self, h: &HeaderMap) -> Result<(Role, NodeId)> {
+        let supplied =
+            SecretBytes::try_from(text(h, GATEWAY_KEY)?).map_err(|_| Error::Unauthorized)?;
+        if !bool::from(supplied.0.as_ref().ct_eq(self.key.0.as_ref())) {
+            return Err(Error::Unauthorized);
+        }
+        let role = text(h, ROLE)?
+            .parse::<Role>()
+            .map_err(|_| Error::Forbidden)?;
+        let id = text(h, SUBJECT)?
+            .to_owned()
+            .try_into()
+            .map_err(|_| Error::Unauthorized)?;
+        Ok((role, id))
     }
 }
-fn equal(a: &str, b: &str) -> bool {
-    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
-}
-fn identity<'a>(h: &'a HeaderMap, g: &Gateway) -> Result<(&'a str, NodeId)> {
-    if !header(h, "x-moe-gateway-key").is_some_and(|s| equal(s, g.key.as_str())) {
-        return Err(Error::Unauthorized);
-    }
-    let role = header(h, "x-moe-role").ok_or(Error::Unauthorized)?;
-    let id = header(h, "x-moe-subject")
-        .ok_or(Error::Unauthorized)?
-        .to_owned()
-        .try_into()
-        .map_err(|_| Error::Unauthorized)?;
-    Ok((role, id))
-}
-pub struct Machine {
-    pub id: NodeId,
-    pub fp: Fingerprint,
-    pub central: bool,
+
+pub enum Machine {
+    Node { id: NodeId, fp: Fingerprint },
+    Central,
 }
 impl FromRequestParts<Control> for Machine {
     type Rejection = HttpError;
     async fn from_request_parts(parts: &mut Parts, state: &Control) -> Result<Self> {
         let h = &parts.headers;
-        let (role, id) = identity(h, &state.gateway)?;
-        if !matches!(role, "node" | "central") {
+        let (role, id) = state.gateway.identity(h)?;
+        if !matches!(role, Role::Node | Role::Central) {
             return Err(Error::Forbidden);
         }
-        let fp = Fingerprint::try_from(
-            header(h, "x-moe-fingerprint")
-                .ok_or(Error::Unauthorized)?
-                .to_owned(),
-        )?;
-        let central = match role {
-            "node" => false,
-            "central" if state.gateway.central.as_ref() == Some(&fp) => true,
-            _ => return Err(Error::Forbidden),
-        };
-        Ok(Self { id, fp, central })
+        let fp = Fingerprint::try_from(text(h, FINGERPRINT)?.to_owned())
+            .map_err(|_| Error::Unauthorized)?;
+        match role {
+            Role::Node => Ok(Self::Node { id, fp }),
+            Role::Central
+                if state
+                    .gateway
+                    .central
+                    .as_ref()
+                    .is_some_and(|p| p.matches(fp.as_str())) =>
+            {
+                Ok(Self::Central)
+            }
+            _ => Err(Error::Forbidden),
+        }
     }
 }
 impl Machine {
-    pub fn actor(&self, node: &NodeId) -> Result<String> {
-        if self.central || &self.id != node {
-            return Err(Error::Forbidden);
+    pub fn bind(self, node: &NodeId) -> Result<(Actor, Fingerprint)> {
+        match self {
+            Self::Node { id, fp } if &id == node => Ok((Actor::new(Role::Node, node), fp)),
+            _ => Err(Error::Forbidden),
         }
-        Ok(format!("node/{}", node.as_str()))
     }
 }
+
 #[derive(Serialize)]
 pub struct Session {
     subject: NodeId,
-    role: String,
+    role: Role,
     csrf_token: String,
 }
 impl FromRequestParts<Control> for Session {
@@ -84,69 +131,72 @@ impl FromRequestParts<Control> for Session {
     async fn from_request_parts(parts: &mut Parts, state: &Control) -> Result<Self> {
         let h = &parts.headers;
         let g = &state.gateway;
-        let (role, subject) = identity(h, g)?;
-        if !matches!(role, "viewer" | "admin") {
+        let (role, subject) = g.identity(h)?;
+        if !matches!(role, Role::Viewer | Role::Admin) {
             return Err(Error::Forbidden);
         }
-        let session = header(h, "x-moe-session").ok_or(Error::Unauthorized)?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(g.key.as_str().as_bytes())
-            .map_err(|_| Error::Unavailable)?;
-        mac.update(format!("csrf/{role}/{}/{session}", subject.as_str()).as_bytes());
-        let csrf_token = hex::encode(mac.finalize().into_bytes());
-        if !matches!(
-            parts.method,
-            axum::http::Method::GET | axum::http::Method::HEAD
-        ) && (role != "admin"
-            || header(h, "origin") != Some(&g.origin)
-            || !header(h, "x-csrf-token").is_some_and(|t| equal(t, &csrf_token)))
-        {
-            return Err(Error::Forbidden);
+        let session = text(h, SESSION)?;
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(g.key.0.as_ref()).map_err(|_| Error::Unavailable)?;
+        mac.update(format!("csrf/{role}/{}/", subject.as_str()).as_bytes());
+        mac.update(session.as_bytes());
+        if !matches!(parts.method, Method::GET | Method::HEAD) {
+            if role != Role::Admin
+                || !single(h, header::ORIGIN).is_some_and(|v| g.origin.accepts(v))
+            {
+                return Err(Error::Forbidden);
+            }
+            let mut tag = [0; 32];
+            let value = single(h, CSRF).ok_or(Error::Forbidden)?;
+            hex::decode_to_slice(value.as_bytes(), &mut tag).map_err(|_| Error::Forbidden)?;
+            mac.clone()
+                .verify_slice(&tag)
+                .map_err(|_| Error::Forbidden)?;
         }
         Ok(Self {
             subject,
-            role: role.to_owned(),
-            csrf_token,
+            role,
+            csrf_token: hex::encode(mac.finalize().into_bytes()),
         })
     }
 }
 impl Session {
-    pub fn actor(&self) -> String {
-        format!("admin/{}", self.subject.as_str())
+    pub fn actor(&self) -> Actor {
+        Actor::new(self.role, &self.subject)
     }
 }
+
 pub struct Conditions {
-    key: String,
+    key: CommandKey,
     expected: Revision,
 }
 impl FromRequestParts<Control> for Conditions {
     type Rejection = HttpError;
     async fn from_request_parts(parts: &mut Parts, _: &Control) -> Result<Self> {
         let h = &parts.headers;
-        let raw = header(h, "if-match").ok_or(Error::Precondition)?;
+        let raw = single(h, header::IF_MATCH)
+            .ok_or(Error::Precondition)?
+            .to_str()
+            .map_err(|_| Error::Invalid)?;
+        // Our protocol narrows HTTP If-Match to one strong canonical decimal ETag.
+        let _: ETag = raw.parse().map_err(|_| Error::Invalid)?;
         let n = raw
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .ok_or(Error::Invalid)?;
-        if !n.bytes().all(|b| b.is_ascii_digit()) || n.len() > 1 && n.starts_with('0') {
+            .trim_matches('"')
+            .parse::<i64>()
+            .map_err(|_| Error::Invalid)?;
+        if raw != format!("\"{n}\"") {
             return Err(Error::Invalid);
         }
-        let expected = Revision::try_from(n.parse::<i64>().map_err(|_| Error::Invalid)?)?;
-        let key = header(h, "idempotency-key").ok_or(Error::Invalid)?;
-        if !(8..=96).contains(&key.len())
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
-            return Err(Error::Invalid);
-        }
-        Ok(Self {
-            key: key.to_owned(),
-            expected,
-        })
+        let expected = Revision::try_from(n)?;
+        let key = text(h, IDEMPOTENCY)
+            .map_err(|_| Error::Invalid)?
+            .to_owned()
+            .try_into()?;
+        Ok(Self { key, expected })
     }
 }
 impl Conditions {
-    pub fn command(self, actor: String, id: NodeId, action: Action) -> Command {
+    pub fn command(self, actor: Actor, id: NodeId, action: Action) -> Command {
         Command {
             actor,
             id,
@@ -156,13 +206,22 @@ impl Conditions {
         }
     }
 }
-pub fn bootstrap(h: &HeaderMap) -> Result<Fingerprint> {
-    let raw = header(h, "authorization")
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(Error::Forbidden)?;
-    let token = Fingerprint::try_from(raw.to_owned()).map_err(|_| Error::Forbidden)?;
-    Ok(Fingerprint::hash(token.as_str().as_bytes()))
+
+pub struct Bootstrap(pub Fingerprint);
+impl FromRequestParts<Control> for Bootstrap {
+    type Rejection = HttpError;
+    async fn from_request_parts(parts: &mut Parts, _: &Control) -> Result<Self> {
+        let h = &parts.headers;
+        single(h, header::AUTHORIZATION).ok_or(Error::Forbidden)?;
+        let auth = h
+            .typed_get::<Authorization<Bearer>>()
+            .ok_or(Error::Forbidden)?;
+        // Enforce 32 canonical hex bytes. The protocol hashes the wire representation.
+        let _secret = SecretBytes::try_from(auth.token()).map_err(|_| Error::Forbidden)?;
+        Ok(Self(Fingerprint::hash(auth.token().as_bytes())))
+    }
 }
+
 pub struct Payload<T>(pub T);
 impl<T: DeserializeOwned + Send> FromRequest<Control> for Payload<T> {
     type Rejection = HttpError;

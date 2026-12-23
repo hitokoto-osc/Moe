@@ -4,6 +4,10 @@ The executable [SQLite v1 schema](../../crates/moe-next/migrations/001.sql) is t
 
 ## Atomic mutations
 
+[Migration 002](../../crates/moe-next/migrations/002.sql) indexes command history. The upgrade transaction trims historical heartbeat receipts to the newest 32 per actor. Each subsequent heartbeat trims its own partition in the same transaction. The SQLite rowid breaks ties between writes within one second. Enrollment, grants and operator changes are retained permanently. The PostgreSQL adapter must provide an equivalent monotonic insertion sequence.
+
+Address policy applies to pending, active and draining records. Historical retired endpoints remain readable after a CIDR change and cannot become targets again. Weight is a checked nonzero 16-bit value on both ingress and database readback.
+
 RegistryStore reads the latest open row of each node. Every mutation matches a quoted revision and an actor-scoped key. In one transaction check command_log for replay, re-read state, validate identity and transition, consume any credential_grants entry, close the prior interval, insert its replacement and persist the receipt. Replay returns the original receipt. Reject a different request under the same key. Heartbeats update node_status_cache and audit without advancing inventory revision. Health is independent of lifecycle. A rejected command commits nothing.
 
 `pending → active ⇄ draining → retired`. Deleting pending records also creates a terminal retired revision. Preserve node IDs, instance IDs, credential ownership and source history. Reserve the private endpoint until retired. Activation requires verified independent provenance. Ambiguous clones require offline reconciliation. Capture the operator's evidence reference in the reason. Draining maintains collection until no traffic and confirmed tail delivery. Use the intersection of each revision interval, its active collection segment and the UTC hour for expected seconds. Adjacent writes in one second may yield an empty interval. Reject clock regression. Never multiply traffic by weight.

@@ -66,7 +66,9 @@ impl Registry {
         let t = now()?;
         let mut nodes = self.store.nodes().await?;
         for n in &mut nodes {
-            if !self.permits(n.snapshot_addr) || n.revision.0 == 0 {
+            if (n.state != Lifecycle::Retired && !self.permits(n.snapshot_addr))
+                || n.revision.0 == 0
+            {
                 return Err(Error::Unavailable);
             }
             n.offline = t.saturating_sub(

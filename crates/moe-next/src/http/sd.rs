@@ -1,13 +1,13 @@
 use super::{
     Control,
-    auth::{self, Conditions, Machine, Payload},
+    auth::{Bootstrap, Conditions, Machine, Payload},
     error::{Reply, TypedResponse},
 };
 use crate::registry::{Group, model::*, targets};
 use axum::{
     Router,
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     routing::{get, post},
 };
 pub fn routes() -> Router<Control> {
@@ -17,11 +17,12 @@ pub fn routes() -> Router<Control> {
         .route("/internal/registry/heartbeat", post(beat))
 }
 async fn discover(State(c): State<Control>, machine: Machine) -> Reply<Vec<Group>> {
-    let result = if machine.central {
-        targets(&c.registry.list().await?, None)
-    } else {
-        let node = c.registry.edge(&machine.id, &machine.fp).await?;
-        targets(&[node], Some(&machine.id))
+    let result = match machine {
+        Machine::Central => targets(&c.registry.list().await?, None),
+        Machine::Node { id, fp } => {
+            let node = c.registry.edge(&id, &fp).await?;
+            targets(&[node], Some(&id))
+        }
     };
     Ok(TypedResponse::ok(result))
 }
@@ -29,12 +30,13 @@ async fn register(
     State(c): State<Control>,
     machine: Machine,
     cond: Conditions,
-    h: HeaderMap,
+    Bootstrap(hash): Bootstrap,
     Payload(e): Payload<Enrollment>,
 ) -> Reply<Receipt> {
-    let actor = machine.actor(&e.node_id)?;
-    let action = Action::Create(e, machine.fp, Some(auth::bootstrap(&h)?));
-    Ok(c.commit(cond.command(actor, machine.id, action))
+    let (actor, fp) = machine.bind(&e.node_id)?;
+    let id = e.node_id.clone();
+    let action = Action::Create(e, fp, Some(hash));
+    Ok(c.commit(cond.command(actor, id, action))
         .await?
         .status(StatusCode::ACCEPTED))
 }
@@ -44,7 +46,7 @@ async fn beat(
     cond: Conditions,
     Payload(b): Payload<Beat>,
 ) -> Reply<Receipt> {
-    let actor = machine.actor(&b.node_id)?;
-    c.commit(cond.command(actor, machine.id, Action::Heartbeat(b, machine.fp)))
+    let (actor, fp) = machine.bind(&b.node_id)?;
+    c.commit(cond.command(actor, b.node_id.clone(), Action::Heartbeat(b, fp)))
         .await
 }

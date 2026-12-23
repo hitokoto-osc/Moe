@@ -8,11 +8,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(strum::EnumString)]
+#[strum(serialize_all = "lowercase")]
+enum Extension {
+    Js,
+    Css,
+    Woff2,
+}
+impl Extension {
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Js => "text/javascript; charset=utf-8",
+            Self::Css => "text/css; charset=utf-8",
+            Self::Woff2 => "font/woff2",
+        }
+    }
+}
+fn watch(path: &Path) {
+    println!("cargo:rerun-if-changed={}", path.display());
+}
 fn main() -> Result<(), Box<dyn Error>> {
     let root = Path::new("../../webui/dist/client");
     let shell = root.join("_shell.html");
-    println!("cargo:rerun-if-changed={}", root.display());
-    let mut generated = String::from("static ASSETS: &[(&str,&str,&[u8])] = &[\n");
+    let assets = root.join("assets");
+    watch(root);
+    watch(&shell);
+    watch(&assets);
+    let mut generated = String::from("static ASSETS: &[Asset] = &[\n");
     let mut policy = String::from("default-src 'self'; script-src 'self'");
     if shell.is_file() {
         let html = fs::read_to_string(&shell)?;
@@ -26,25 +48,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
         generated.push_str(&format!(
-            "(\"\",\"text/html; charset=utf-8\",include_bytes!({:?})),\n",
+            "Asset{{name:\"\",mime:\"text/html; charset=utf-8\",data:include_bytes!({:?})}},\n",
             shell.canonicalize()?
         ));
-        let mut files = fs::read_dir(root.join("assets"))?.collect::<Result<Vec<_>, _>>()?;
+        let mut files = fs::read_dir(assets)?.collect::<Result<Vec<_>, _>>()?;
         files.sort_by_key(|entry| entry.file_name());
         for entry in files {
             let file = entry.path();
-            let mime = match file.extension().and_then(|s| s.to_str()) {
-                Some("js") => "text/javascript; charset=utf-8",
-                Some("css") => "text/css; charset=utf-8",
-                Some("woff2") => "font/woff2",
-                _ => continue,
+            let Some(ext) = file
+                .extension()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse::<Extension>().ok())
+            else {
+                continue;
             };
+            let mime = ext.content_type();
+            watch(&file);
             let name = entry
                 .file_name()
                 .into_string()
                 .map_err(|_| "invalid asset name")?;
             generated.push_str(&format!(
-                "({name:?},{mime:?},include_bytes!({:?})),\n",
+                "Asset{{name:{name:?},mime:{mime:?},data:include_bytes!({:?})}},\n",
                 file.canonicalize()?
             ));
         }

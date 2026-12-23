@@ -93,7 +93,7 @@ impl Probe {
             .get::<TlsInfo>()
             .and_then(TlsInfo::peer_certificate)
             .ok_or(Error::Forbidden)?;
-        if Fingerprint::hash(leaf) != node.auth_fp {
+        if !node.auth_fp.matches(Fingerprint::hash(leaf).as_str()) {
             return Err(Error::Forbidden);
         }
         if response.status() != 200 {

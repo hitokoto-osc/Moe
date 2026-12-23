@@ -1,9 +1,45 @@
 use crate::registry::{Error, Result, model::Fingerprint};
+use axum::http::{HeaderValue, uri::Scheme};
 use config::{Config, Environment, File};
 use ipnet::Ipv4Net;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, num::NonZeroU16, path::PathBuf};
+use strum::{EnumString, IntoStaticStr};
+use url::Url;
+
+#[derive(Clone, Copy, EnumString, IntoStaticStr)]
+pub enum Secret {
+    #[strum(serialize = "MOE_NEXT_GATEWAY_KEY")]
+    GatewayKey,
+    #[strum(serialize = "MOE_NEXT_PROBE_PEM")]
+    ProbePem,
+}
+impl Secret {
+    pub fn read(self) -> Option<zeroize::Zeroizing<String>> {
+        let key: &'static str = self.into();
+        std::env::var(key).ok().map(zeroize::Zeroizing::new)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(try_from = "String")]
+pub struct AdminOrigin(String);
+impl TryFrom<String> for AdminOrigin {
+    type Error = Error;
+    fn try_from(value: String) -> Result<Self> {
+        let url = Url::parse(&value).map_err(|_| Error::Invalid)?;
+        if Scheme::HTTPS.as_str() != url.scheme() || url.origin().ascii_serialization() != value {
+            return Err(Error::Invalid);
+        }
+        Ok(Self(value))
+    }
+}
+impl AdminOrigin {
+    pub fn accepts(&self, origin: &HeaderValue) -> bool {
+        self.0.as_bytes() == origin.as_bytes()
+    }
+}
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -22,7 +58,8 @@ pub struct Listener {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Security {
-    pub origin: String,
+    #[schemars(with = "String")]
+    pub origin: AdminOrigin,
     #[schemars(with = "String")]
     pub allowed_cidr: Ipv4Net,
     pub probe_ca: Option<PathBuf>,
@@ -30,10 +67,13 @@ pub struct Security {
     pub central_fingerprint: Option<Fingerprint>,
 }
 pub fn load() -> Result<Settings> {
-    let env = std::env::vars()
-        .filter(|(k, _)| {
-            k.starts_with("MOE_NEXT_")
-                && !matches!(k.as_str(), "MOE_NEXT_GATEWAY_KEY" | "MOE_NEXT_PROBE_PEM")
+    let env = std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let key = key.into_string().ok()?;
+            if !key.starts_with("MOE_NEXT_") || key.parse::<Secret>().is_ok() {
+                return None;
+            }
+            Some((key, value.into_string().ok()?))
         })
         .collect();
     let settings: Settings = Config::builder()
@@ -47,12 +87,7 @@ pub fn load() -> Result<Settings> {
         .build()
         .and_then(Config::try_deserialize)
         .map_err(|_| Error::Invalid)?;
-    let origin = &settings.security.origin;
-    let url = reqwest::Url::parse(origin).map_err(|_| Error::Invalid)?;
-    if !settings.internal.host.is_loopback()
-        || url.scheme() != "https"
-        || url.origin().ascii_serialization() != *origin
-    {
+    if !settings.internal.host.is_loopback() {
         return Err(Error::Invalid);
     }
     Ok(settings)

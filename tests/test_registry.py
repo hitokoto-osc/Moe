@@ -146,6 +146,67 @@ class Process(unittest.TestCase):
 
 
 class Registry(Process):
+    def test_reject_unknown_roles_duplicate_headers_and_invalid_csrf(self):
+        for role in ("Admin", "node,admin", "anonymous"):
+            self.get(NODES, role=role, expected=403)
+            self.get(SD, role=role, expected=403)
+        for tag in ("*", 'W/"0"', '"00"', '"0","1"', '"-1"'):
+            self.change(NODES, 0, self.manual(), extra={"If-Match": tag}, expected=400)
+        for token in (secrets.token_hex(32), "g" * 64):
+            self.change(NODES, 0, self.manual(), extra={"X-CSRF-Token": token}, expected=403)
+        self.change(NODES, 0, self.manual(), extra={"Origin": ORIGIN + "/"}, expected=403)
+        conn = http.client.HTTPConnection("127.0.0.1", self.control, timeout=6)
+        try:
+            conn.putrequest("GET", NODES)
+            for name, value in self.headers().items():
+                conn.putheader(name, value)
+            conn.putheader("X-Moe-Role", "admin")
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 401)
+        finally:
+            conn.close()
+        self.assertEqual(self.get(NODES), [])
+
+    def test_heartbeat_retention_preserves_enrollment_and_replay(self):
+        self.change(NODES, 0, self.manual())
+        beat = dict(node_id="n01", instance_id=INSTANCE, version="3.0.1", reason="tick")
+        for i in range(40):
+            self.change(BEAT, 1, beat, role="node", key=f"heartbeat-{i}")
+        self.change(BEAT, 1, beat, role="node", key="heartbeat-8")
+        self.change(BEAT, 1, dict(beat, version="different"), role="node",
+                    key="heartbeat-39", expected=409)
+        self.assertEqual(self.sql("SELECT action,count(*) FROM command_log GROUP BY action ORDER BY action"),
+                         [("create", 1), ("heartbeat", 32)])
+        self.assertEqual(self.sql("SELECT command_key FROM command_log WHERE action='heartbeat' "
+                                  "ORDER BY rowid LIMIT 1"), [("heartbeat-8",)])
+        # Exercise upgrade of an existing v1 database with more than one replay window.
+        self.stop()
+        self.sql("DROP INDEX command_history")
+        self.sql("DROP INDEX command_by_action")
+        self.sql("PRAGMA user_version = 1")
+        self.sql("INSERT INTO command_log SELECT actor,'older-' || command_key,digest,node_id,"
+                 "action,reason,before_revision,after_revision,receipt,committed_at "
+                 "FROM command_log WHERE action='heartbeat'")
+        self.start()
+        self.assertEqual(self.sql("PRAGMA user_version"), [(2,)])
+        self.assertEqual(self.sql("SELECT action,count(*) FROM command_log GROUP BY action ORDER BY action"),
+                         [("create", 1), ("heartbeat", 32)])
+        self.assertEqual(self.get(NODES + "/n01")["revision"], 1)
+
+    def test_retired_endpoint_does_not_poison_new_cidr(self):
+        self.change(NODES, 0, self.manual(weight=65535))
+        self.assertEqual(self.get(NODES + "/n01")["weight"], 65535)
+        self.change(NODES + "/n01", 1, {"reason": "site closed"}, method="DELETE")
+        self.stop()
+        config = self.dir / "config.yml"
+        config.write_text(config.read_text(encoding="utf-8").replace("10.24.0.0", "10.25.0.0"),
+                          encoding="utf-8")
+        self.start()
+        self.assertEqual(self.get(NODES + "/n01")["state"], "retired")
+        self.assertEqual(self.get(SD, role="central"), [])
+        self.assertEqual(self.get(SD, role="node"), [])
+        self.change(NODES, 0, self.manual(node_id="n02"), expected=400)
+
     def test_routes_auth_csrf_and_shell(self):
         self.get(NODES, expected=404, public=True)
         self.get(SD, expected=404, public=True)

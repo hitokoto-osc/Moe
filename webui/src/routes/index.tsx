@@ -19,23 +19,36 @@ import {
     inspect,
     preview,
     states,
-    type Status,
-    type Action,
+    Status,
+    Mode,
+    Role,
+    Action,
     type NodeRow,
     type Inventory,
 } from "@/lib/api";
 export const Route = createFileRoute("/")({ component: Dashboard });
+const ALL = "all" as const;
 const names: Record<Status, string> = {
-    pending: "待审批",
-    active: "已启用",
-    draining: "摘流中",
-    retired: "已退役",
+    [Status.Pending]: "待审批",
+    [Status.Active]: "已启用",
+    [Status.Draining]: "摘流中",
+    [Status.Retired]: "已退役",
 };
 const actions: Record<Status, Action[]> = {
-    pending: ["approve", "edit", "rotate", "delete"],
-    active: ["drain", "edit", "rotate"],
-    draining: ["resume", "retire", "edit", "rotate"],
-    retired: [],
+    [Status.Pending]: [
+        Action.Approve,
+        Action.Edit,
+        Action.Rotate,
+        Action.Delete,
+    ],
+    [Status.Active]: [Action.Drain, Action.Edit, Action.Rotate],
+    [Status.Draining]: [
+        Action.Resume,
+        Action.Retire,
+        Action.Edit,
+        Action.Rotate,
+    ],
+    [Status.Retired]: [],
 };
 const date = (n: number | null) =>
     n
@@ -44,7 +57,7 @@ const date = (n: number | null) =>
 function Dashboard() {
     const [inventory, setInventory] = useState<Inventory>();
     const [stamp, setStamp] = useState("");
-    const [status, setStatus] = useState<Status | "all">("all");
+    const [status, setStatus] = useState<Status | typeof ALL>(ALL);
     const [query, setQuery] = useState("");
     const [error, setError] = useState("");
     const [json, setJson] = useState("读取中…");
@@ -85,10 +98,10 @@ function Dashboard() {
         };
     }, [edge, inventory]);
     const nodes = inventory?.nodes ?? [];
-    const canWrite = inventory?.user.role === "admin" && !error;
+    const canWrite = inventory?.user.role === Role.Admin && !error;
     const filtered = nodes.filter(
         (n) =>
-            (status === "all" || n.state === status) &&
+            (status === ALL || n.state === status) &&
             [n.name, n.region, n.node_id, n.snapshot_addr].some((field) =>
                 field.toLowerCase().includes(query.toLowerCase()),
             ),
@@ -111,11 +124,11 @@ function Dashboard() {
                             {n.snapshot_addr}
                         </span>
                         <small>
-                            {n.mode === "edge_push" ? "边缘推送" : "中心抓取"}
+                            {n.mode === Mode.EdgePush ? "边缘推送" : "中心抓取"}
                         </small>
                     </div>
                     <div className="w-24 hidden sm:block text-xs">
-                        {n.state === "retired"
+                        {n.state === Status.Retired
                             ? "已归档"
                             : n.offline
                               ? "心跳超时"
@@ -144,14 +157,16 @@ function Dashboard() {
                         {n.instance_id}
                     </p>
                     <p>指纹 {n.auth_fp}</p>
-                    {canWrite && n.state !== "retired" && (
+                    {canWrite && n.state !== Status.Retired && (
                         <div className="flex flex-wrap gap-2 mt-3">
                             {actions[n.state].map((a) => (
                                 <Button
                                     key={a}
                                     size="sm"
                                     variant={
-                                        a === "approve" ? "default" : "outline"
+                                        a === Action.Approve
+                                            ? "default"
+                                            : "outline"
                                     }
                                     onClick={() =>
                                         setSelection({ node: n, action: a })
@@ -204,7 +219,7 @@ function Dashboard() {
                         {canWrite && (
                             <Button
                                 onClick={() =>
-                                    setSelection({ action: "create" })
+                                    setSelection({ action: Action.Create })
                                 }
                             >
                                 <Plus />
@@ -225,7 +240,7 @@ function Dashboard() {
                             aria-pressed={status === state}
                             className="card stat"
                             onClick={() =>
-                                setStatus(status === state ? "all" : state)
+                                setStatus(status === state ? ALL : state)
                             }
                         >
                             <span className={state}>
@@ -267,11 +282,11 @@ function Dashboard() {
                                     setStatus(
                                         states.find(
                                             (s) => s === e.target.value,
-                                        ) ?? "all",
+                                        ) ?? ALL,
                                     )
                                 }
                             >
-                                <option value="all">全部状态</option>
+                                <option value={ALL}>全部状态</option>
                                 {states.map((s) => (
                                     <option key={s} value={s}>
                                         {names[s]}
@@ -306,7 +321,7 @@ function Dashboard() {
                             >
                                 <option value="">中心采集器</option>
                                 {nodes
-                                    .filter((n) => n.mode === "edge_push")
+                                    .filter((n) => n.mode === Mode.EdgePush)
                                     .map((n) => (
                                         <option
                                             key={n.node_id}

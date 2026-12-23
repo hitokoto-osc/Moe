@@ -3,21 +3,36 @@ use crate::registry::{Error, Result};
 use axum::{
     Router,
     extract::Path,
-    http::header,
-    response::{IntoResponse, Redirect},
+    http::{HeaderValue, header},
+    response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 
-fn asset(name: &str) -> Result<impl IntoResponse + use<>> {
+#[derive(Clone, Copy)]
+struct Asset {
+    name: &'static str,
+    mime: &'static str,
+    data: &'static [u8],
+}
+impl IntoResponse for Asset {
+    fn into_response(self) -> Response {
+        let mut response = self.data.into_response();
+        response
+            .headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(self.mime));
+        response
+    }
+}
+fn asset(name: &str) -> Result<Asset> {
     if ASSETS.is_empty() {
         return Err(Error::Unavailable);
     }
-    let (_, mime, data) = ASSETS
+    ASSETS
         .iter()
-        .find(|(n, _, _)| *n == name)
-        .ok_or(Error::Missing)?;
-    Ok(([(header::CONTENT_TYPE, *mime)], *data))
+        .find(|asset| asset.name == name)
+        .copied()
+        .ok_or(Error::Missing)
 }
 pub fn routes() -> Router<Control> {
     Router::new()

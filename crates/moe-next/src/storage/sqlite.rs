@@ -9,6 +9,7 @@ use std::{path::Path, time::Duration};
 #[derive(Clone)]
 pub struct Reader(SqlitePool);
 pub struct Writer(SqlitePool);
+const HEARTBEAT_WINDOW: i64 = 32;
 
 impl From<sqlx::Error> for Error {
     fn from(e: sqlx::Error) -> Self {
@@ -37,17 +38,25 @@ pub async fn open(path: &Path) -> Result<(Reader, Writer)> {
         )
         .await?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    match sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+    let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
         .fetch_one(&mut *tx)
-        .await?
-    {
-        0 => {
-            sqlx::raw_sql(include_str!("../../migrations/001.sql"))
-                .execute(&mut *tx)
-                .await?;
-        }
-        1 => (),
-        _ => return Err(Error::Unavailable),
+        .await?;
+    if !(0..=2).contains(&version) {
+        return Err(Error::Unavailable);
+    }
+    if version == 0 {
+        sqlx::raw_sql(include_str!("../../migrations/001.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    if version < 2 {
+        sqlx::raw_sql(include_str!("../../migrations/002.sql"))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM command_log WHERE rowid IN (
+            SELECT id FROM (SELECT rowid AS id,ROW_NUMBER() OVER (PARTITION BY actor ORDER BY rowid DESC) AS rank
+                FROM command_log WHERE action=?) WHERE rank>?)")
+            .bind(AuditKind::Heartbeat).bind(HEARTBEAT_WINDOW).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     let reader = SqlitePoolOptions::new()
@@ -64,14 +73,14 @@ async fn previous(db: &mut SqliteConnection, c: &Command) -> Result<Option<Recei
     let row = sqlx::query_as::<_, (String, String)>(
         "SELECT digest,receipt FROM command_log WHERE actor=? AND command_key=?",
     )
-    .bind(&c.actor)
-    .bind(&c.key)
+    .bind(c.actor.as_str())
+    .bind(c.key.as_str())
     .fetch_optional(db)
     .await?;
     let Some((hash, receipt)) = row else {
         return Ok(None);
     };
-    if hash != c.digest()?.as_str() {
+    if !c.digest()?.matches(&hash) {
         return Err(Error::Conflict);
     }
     Ok(Some(
@@ -100,11 +109,12 @@ impl RegistryStore for Reader {
         let nodes = sqlx::query_as::<_, Node>(&format!("{NODES} ORDER BY n.node_id"))
             .fetch_all(&mut *tx)
             .await?;
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM command_log WHERE action IN ('register','create')",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM command_log WHERE action IN (?,?)")
+                .bind(AuditKind::Register)
+                .bind(AuditKind::Create)
+                .fetch_one(&mut *tx)
+                .await?;
         if count != nodes.len() as i64 {
             return Err(Error::Unavailable);
         }
@@ -159,10 +169,16 @@ impl RegistryWriter for Writer {
         let (action, reason) = c.action.audit();
         sqlx::query("INSERT INTO command_log(actor,command_key,digest,node_id,action,reason,before_revision,after_revision,receipt,committed_at)
             VALUES(?,?,?,?,?,?,?,?,?,?)")
-            .bind(&c.actor).bind(&c.key).bind(c.digest()?.as_str()).bind(c.id.as_str()).bind(action)
+            .bind(c.actor.as_str()).bind(c.key.as_str()).bind(c.digest()?.as_str()).bind(c.id.as_str()).bind(action)
             .bind(reason.as_str()).bind(revision.0).bind(receipt.revision.0)
             .bind(serde_json::to_string(&receipt).map_err(|_|Error::Unavailable)?).bind(now)
             .execute(&mut *tx).await?;
+        if action == AuditKind::Heartbeat {
+            // Order by insertion even when a burst arrives in the same second.
+            sqlx::query("DELETE FROM command_log WHERE rowid IN (
+                SELECT rowid FROM command_log WHERE actor=? AND action=? ORDER BY rowid DESC LIMIT -1 OFFSET ?)")
+                .bind(c.actor.as_str()).bind(action).bind(HEARTBEAT_WINDOW).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(receipt)
     }
@@ -250,9 +266,9 @@ async fn mutate(
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(node.node_id.as_str()).bind(node.revision.0).bind(node.name.as_str()).bind(node.region.as_str())
         .bind(node.server_id.as_str()).bind(node.instance_id.as_str()).bind(node.snapshot_addr.to_string())
-        .bind(node.target().to_string()).bind(node.mode).bind(node.weight).bind(node.public)
+        .bind(node.target().to_string()).bind(node.mode).bind(node.weight.get()).bind(node.public)
         .bind(node.auth_fp.as_str()).bind(node.source_id.as_str()).bind(node.state).bind(now)
         .bind(node.active_at).bind(node.drained_at).bind(node.retired_at)
-        .bind(&c.actor).bind(c.action.audit().1.as_str()).execute(&mut *db).await?;
+        .bind(c.actor.as_str()).bind(c.action.audit().1.as_str()).execute(&mut *db).await?;
     Ok(node.receipt())
 }

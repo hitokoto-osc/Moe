@@ -9,17 +9,24 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { commit, type NodeRow, type Action, type Mutation } from "@/lib/api";
+import {
+    commit,
+    type NodeRow,
+    Action,
+    Mode,
+    mode,
+    type Mutation,
+} from "@/lib/api";
 
 export const titles: Record<Action, string> = {
-    create: "添加节点",
-    edit: "编辑节点",
-    delete: "撤销申请",
-    approve: "批准接入",
-    drain: "摘流",
-    resume: "恢复服务",
-    retire: "永久退役",
-    rotate: "轮换证书",
+    [Action.Create]: "添加节点",
+    [Action.Edit]: "编辑节点",
+    [Action.Delete]: "撤销申请",
+    [Action.Approve]: "批准接入",
+    [Action.Drain]: "摘流",
+    [Action.Resume]: "恢复服务",
+    [Action.Retire]: "永久退役",
+    [Action.Rotate]: "轮换证书",
 };
 export type Selection = { action: Action; node?: NodeRow };
 function read(action: Action, form: FormData): Mutation {
@@ -33,7 +40,7 @@ function read(action: Action, form: FormData): Mutation {
         reason,
     };
     switch (action) {
-        case "create":
+        case Action.Create:
             return {
                 action,
                 data: {
@@ -44,22 +51,19 @@ function read(action: Action, form: FormData): Mutation {
                     source_id: field("source_id"),
                     auth_fp: field("auth_fp"),
                     snapshot_addr: field("snapshot_addr"),
-                    mode:
-                        field("mode") === "edge_push"
-                            ? "edge_push"
-                            : "central_scrape",
+                    mode: mode.parse(field("mode")),
                 },
             };
-        case "edit":
+        case Action.Edit:
             return { action, data: edit };
-        case "rotate":
+        case Action.Rotate:
             return { action, data: { reason, auth_fp: field("auth_fp") } };
-        case "approve":
+        case Action.Approve:
             return {
                 action,
                 data: { reason, source_verified: form.has("source_verified") },
             };
-        case "retire":
+        case Action.Retire:
             return {
                 action,
                 data: {
@@ -105,7 +109,7 @@ export function Editor({
             setBusy(false);
         }
     }
-    const danger = action === "retire" || action === "delete";
+    const danger = action === Action.Retire || action === Action.Delete;
     return (
         <Dialog
             open
@@ -127,7 +131,7 @@ export function Editor({
                     </DialogDescription>
                 </DialogHeader>
                 <form onSubmit={submit} className="grid grid-cols-2 gap-4">
-                    {action === "create" && (
+                    {action === Action.Create && (
                         <>
                             <label>
                                 节点 ID
@@ -172,7 +176,7 @@ export function Editor({
                             </label>
                         </>
                     )}
-                    {(action === "create" || action === "rotate") && (
+                    {(action === Action.Create || action === Action.Rotate) && (
                         <label className="col-span-2">
                             证书指纹 · SHA-256
                             <Input
@@ -183,7 +187,7 @@ export function Editor({
                             />
                         </label>
                     )}
-                    {(action === "create" || action === "edit") && (
+                    {(action === Action.Create || action === Action.Edit) && (
                         <>
                             <label>
                                 名称
@@ -203,14 +207,14 @@ export function Editor({
                                     maxLength={96}
                                 />
                             </label>
-                            {action === "create" && (
+                            {action === Action.Create && (
                                 <label>
                                     采集模式
                                     <select name="mode">
-                                        <option value="edge_push">
+                                        <option value={Mode.EdgePush}>
                                             边缘推送
                                         </option>
-                                        <option value="central_scrape">
+                                        <option value={Mode.CentralScrape}>
                                             中心抓取
                                         </option>
                                     </select>
@@ -237,7 +241,7 @@ export function Editor({
                             </label>
                         </>
                     )}
-                    {action === "approve" && (
+                    {action === Action.Approve && (
                         <>
                             <div className="col-span-2 text-xs break-all leading-6 bg-slate-50 p-3 rounded-md">
                                 实例 · {node?.instance_id}
@@ -259,7 +263,7 @@ export function Editor({
                             </label>
                         </>
                     )}
-                    {action === "retire" && (
+                    {action === Action.Retire && (
                         <>
                             <label className="col-span-2">
                                 <input

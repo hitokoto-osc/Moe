@@ -8,6 +8,7 @@ publish = false
 axum = "0.8"
 config = { version = "0.15", default-features = false, features = ["yaml"] }
 hex = "0.4"
+headers = "0.4"
 hmac = "0.12"
 ipnet = { version = "2", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
@@ -19,6 +20,9 @@ sha2 = "0.10"
 snafu = "0.9"
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 subtle = "2"
+strum = { version = "0.28", features = ["derive"] }
+url = "2"
+zeroize = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 tracing = "0.1"
@@ -30,5 +34,6 @@ rcgen = "0.14"
 tokio-rustls = "0.26"
 
 [build-dependencies]
+strum = { version = "0.28", features = ["derive"] }
 sha2 = "0.10"
 base64 = "0.22"

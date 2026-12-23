@@ -52,7 +52,7 @@ Send every 30 seconds with the enrolled certificate. No bootstrap header. Supply
 {"node_id":"n01","instance_id":"0123456789abcdef0123456789abcdef","version":"3.0.0","reason":"scheduled heartbeat"}
 ```
 
-Response 200, same receipt schema. Heartbeats do not increment inventory revision.
+Response 200, same receipt schema. Heartbeats do not increment inventory revision. The service retains the last 32 successful heartbeat receipts per actor in insertion order. Retry only within this window. A replay does not extend the liveness deadline. After eviction a reused key is treated as a new heartbeat and must pass current authentication and revision checks. Registration and operator receipts remain permanent.
 
 ```json
 {"node_id":"n01","revision":2,"state":"active"}

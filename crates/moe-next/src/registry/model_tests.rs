@@ -1,4 +1,18 @@
 use super::{model::*, targets};
+
+#[test]
+fn closed_sets_parse_only_protocol_spellings() {
+    for role in [Role::Node, Role::Central, Role::Admin, Role::Viewer] {
+        assert_eq!(role.to_string().parse::<Role>(), Ok(role));
+    }
+    assert!("Admin".parse::<Role>().is_err());
+    assert!("operator".parse::<Role>().is_err());
+    assert_eq!("heartbeat".parse::<AuditKind>(), Ok(AuditKind::Heartbeat));
+    assert_eq!("edge_push".parse::<Mode>(), Ok(Mode::EdgePush));
+    assert_eq!("draining".parse::<Lifecycle>(), Ok(Lifecycle::Draining));
+    assert!("unknown".parse::<Lifecycle>().is_err());
+    assert!("push".parse::<Mode>().is_err());
+}
 fn node() -> Node {
     let enrollment: Enrollment = serde_json::from_str(
         r#"{

@@ -1,25 +1,41 @@
 #![forbid(unsafe_code)]
 use moe_next::{Error, Probe, config, run};
 use std::{env, process::ExitCode};
+#[derive(strum::EnumString)]
+enum Task {
+    #[strum(serialize = "--print-schema")]
+    PrintSchema,
+    #[strum(serialize = "--check-config")]
+    CheckConfig,
+}
 
 async fn start() -> Result<(), Error> {
-    match env::args().nth(1).as_deref() {
-        Some("--print-schema") => {
+    let mut args = env::args_os().skip(1);
+    let task = args
+        .next()
+        .map(|v| {
+            v.into_string()
+                .map_err(|_| Error::Invalid)?
+                .parse::<Task>()
+                .map_err(|_| Error::Invalid)
+        })
+        .transpose()?;
+    if args.next().is_some() {
+        return Err(Error::Invalid);
+    }
+    match task {
+        Some(Task::PrintSchema) => {
             println!("{}", config::schema()?);
             return Ok(());
         }
-        Some("--check-config") => {
+        Some(Task::CheckConfig) => {
             config::load()?;
             return Ok(());
         }
-        Some(_) => return Err(Error::Invalid),
         None => (),
     }
     let settings = config::load()?;
-    let probe = match (
-        &settings.security.probe_ca,
-        env::var("MOE_NEXT_PROBE_PEM").ok(),
-    ) {
+    let probe = match (&settings.security.probe_ca, config::Secret::ProbePem.read()) {
         (Some(path), Some(pem)) => Probe::new(
             &std::fs::read(path).map_err(|_| Error::Invalid)?,
             pem.as_bytes(),

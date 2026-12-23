@@ -1,5 +1,5 @@
 use crate::{
-    config::{Listener, Settings},
+    config::{Listener, Secret, Settings},
     http, logging,
     registry::{self, Error, Probe, Result},
     storage,
@@ -28,14 +28,11 @@ async fn signal() -> std::io::Result<()> {
 }
 pub async fn run(s: Settings, probe: Probe) -> Result<()> {
     let _log = logging::start()?;
-    let key = std::env::var("MOE_NEXT_GATEWAY_KEY")
-        .map_err(|_| Error::Invalid)?
-        .try_into()?;
-    let gateway = http::Gateway {
-        key,
-        origin: s.security.origin,
-        central: s.security.central_fingerprint,
-    };
+    let gateway = http::Gateway::new(
+        Secret::GatewayKey.read().ok_or(Error::Invalid)?,
+        s.security.origin,
+        s.security.central_fingerprint,
+    )?;
     let public = bind(s.public).await?;
     let internal = bind(s.internal).await?;
     let (read, write) = storage::open(&s.database).await?;
@@ -54,10 +51,10 @@ pub async fn run(s: Settings, probe: Probe) -> Result<()> {
         });
     }
     tracing::info!("public and internal listeners ready");
-    let mut success = tokio::select! {
-        s=signal()=>s.is_ok(),
-        _=tasks.join_next()=>false,
-        _=&mut writer=>return Err(Error::Unavailable),
+    let (mut success, writer_done) = tokio::select! {
+        s=signal()=>(s.is_ok(),false),
+        _=tasks.join_next()=>(false,false),
+        _=&mut writer=>(false,true),
     };
     cancel.cancel();
     let drain = async {
@@ -69,7 +66,10 @@ pub async fn run(s: Settings, probe: Probe) -> Result<()> {
         tasks.shutdown().await;
         success = false;
     }
-    if !matches!(timeout(Duration::from_secs(10), writer).await, Ok(Ok(()))) || !success {
+    if writer_done
+        || !matches!(timeout(Duration::from_secs(10), writer).await, Ok(Ok(())))
+        || !success
+    {
         return Err(Error::Unavailable);
     }
     tracing::info!("shutdown complete");

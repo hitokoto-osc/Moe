@@ -5,6 +5,8 @@ use std::{
     net::{SocketAddr, SocketAddrV4},
     num::NonZeroU16,
 };
+use strum::{Display, EnumString};
+use subtle::ConstantTimeEq;
 
 fn identifier(s: &str) -> bool {
     !s.is_empty()
@@ -15,10 +17,9 @@ fn identifier(s: &str) -> bool {
 fn label(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
 }
-fn lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+fn lower_hex<const N: usize>(s: &str) -> bool {
+    let mut decoded = [0; N];
+    hex::decode_to_slice(s, &mut decoded).is_ok() && hex::encode(decoded) == s
 }
 macro_rules! checked {
     ($name:ident, $valid:expr) => {
@@ -43,11 +44,17 @@ macro_rules! checked {
     };
 }
 checked!(NodeId, identifier);
-checked!(Instance, |s: &str| lower_hex(s, 32));
-checked!(Fingerprint, |s: &str| lower_hex(s, 64));
+checked!(Instance, lower_hex::<16>);
+checked!(Fingerprint, lower_hex::<32>);
+checked!(CommandKey, |s: &str| (8..=96).contains(&s.len())
+    && s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
 checked!(Label, |s: &str| label(s, 96));
 checked!(Reason, |s: &str| label(s, 240));
 impl Fingerprint {
+    pub fn matches(&self, other: &str) -> bool {
+        bool::from(self.as_str().as_bytes().ct_eq(other.as_bytes()))
+    }
     pub fn hash(data: &[u8]) -> Self {
         Self(hex::encode(Sha256::digest(data)))
     }
@@ -65,14 +72,16 @@ impl TryFrom<i64> for Revision {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, sqlx::Type)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, sqlx::Type, EnumString)]
+#[strum(serialize_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum Mode {
     EdgePush,
     CentralScrape,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, sqlx::Type)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, sqlx::Type, EnumString)]
+#[strum(serialize_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum Lifecycle {
@@ -170,26 +179,64 @@ pub enum Action {
     Delete(Note),
     Rotate(Rotation),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, sqlx::Type)]
+#[strum(serialize_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum AuditKind {
+    Grant,
+    Register,
+    Create,
+    Heartbeat,
+    Patch,
+    Approve,
+    Drain,
+    Resume,
+    Retire,
+    Delete,
+    Rotate,
+}
 impl Action {
-    pub fn audit(&self) -> (&'static str, &Reason) {
+    pub fn audit(&self) -> (AuditKind, &Reason) {
+        use AuditKind::*;
         match self {
-            Self::Grant(g) => ("grant", &g.reason),
-            Self::Create(e, _, t) => (if t.is_some() { "register" } else { "create" }, &e.reason),
-            Self::Heartbeat(b, _) => ("heartbeat", &b.reason),
-            Self::Patch(e) => ("patch", &e.reason),
-            Self::Approve(a) => ("approve", &a.reason),
-            Self::Drain(n) => ("drain", &n.reason),
-            Self::Resume(n) => ("resume", &n.reason),
-            Self::Retire(r) => ("retire", &r.reason),
-            Self::Delete(n) => ("delete", &n.reason),
-            Self::Rotate(r) => ("rotate", &r.reason),
+            Self::Grant(g) => (Grant, &g.reason),
+            Self::Create(e, _, Some(_)) => (Register, &e.reason),
+            Self::Create(e, _, None) => (Create, &e.reason),
+            Self::Heartbeat(b, _) => (Heartbeat, &b.reason),
+            Self::Patch(e) => (Patch, &e.reason),
+            Self::Approve(a) => (Approve, &a.reason),
+            Self::Drain(n) => (Drain, &n.reason),
+            Self::Resume(n) => (Resume, &n.reason),
+            Self::Retire(r) => (Retire, &r.reason),
+            Self::Delete(n) => (Delete, &n.reason),
+            Self::Rotate(r) => (Rotate, &r.reason),
         }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Display, EnumString, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum Role {
+    Node,
+    Central,
+    Admin,
+    Viewer,
+}
+
+#[derive(Serialize)]
+pub struct Actor(String);
+impl Actor {
+    pub fn new(role: Role, id: &NodeId) -> Self {
+        Self(format!("{role}/{}", id.as_str()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 #[derive(Serialize)]
 pub struct Command {
-    pub actor: String,
-    pub key: String,
+    pub actor: Actor,
+    pub key: CommandKey,
     pub expected: Revision,
     pub id: NodeId,
     pub action: Action,
@@ -230,7 +277,8 @@ pub struct Node {
     #[sqlx(try_from = "Address")]
     pub snapshot_addr: SocketAddrV4,
     pub mode: Mode,
-    pub weight: i64,
+    #[sqlx(try_from = "u16")]
+    pub weight: NonZeroU16,
     pub public: bool,
     pub state: Lifecycle,
     pub valid_from: i64,
@@ -279,7 +327,7 @@ impl Node {
             auth_fp: fp.clone(),
             snapshot_addr: e.snapshot_addr,
             mode: e.mode,
-            weight: e.weight.get().into(),
+            weight: e.weight,
             public: e.public,
             state: Lifecycle::Pending,
             valid_from: now,
@@ -319,7 +367,7 @@ impl Node {
                 self.name = e.name.clone();
                 self.region = e.region.clone();
                 self.public = e.public;
-                self.weight = e.weight.get().into();
+                self.weight = e.weight;
             }
             _ => return Err(Error::Conflict),
         }

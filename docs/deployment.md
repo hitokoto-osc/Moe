@@ -102,6 +102,24 @@ with read-only package access if the package is private.
    files under each mount. Never paste rendered Compose output into tickets.
    The checked-in examples contain no usable credentials.
 
+### Startup checks and single-line PEM values
+
+For both `MOE_NEXT_PROBE_PEM` and `MOE_NEXT_ISSUER_CA_PEM`, inject the
+original multiline PEM whenever possible. For single-line inputs, replace
+each line break with literal `\n` or `\r\n`, or use standard Base64 of
+the entire original PEM bundle including its line breaks, without wrapping.
+All forms undergo the same certificate and key checks. Keep encoded values
+in the secret manager too. The Compose entrypoint reads the probe identity
+from its mounted file.
+
+Run `moe-next --check-config` with the same environment and mounts as the
+service. This validates supplied credentials and also accepts templates
+that omit them. At startup, `MOE_NEXT_GATEWAY_KEY` is required and must
+contain 64 lowercase hexadecimal characters. Configure `security.probe_ca`
+and `MOE_NEXT_PROBE_PEM` together. On failure, check stderr for the field
+or override name and expected format. Invalid YAML and unknown keys get a
+generic diagnostic to avoid exposing input.
+
 ### Optional node signing with a dedicated intermediate CA
 
 Use a build that includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once).

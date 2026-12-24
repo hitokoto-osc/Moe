@@ -13,7 +13,7 @@ enum Task {
     CheckConfig,
 }
 
-async fn start() -> Result<(), Error> {
+async fn start() -> config::StartupResult<()> {
     let mut args = env::args_os().skip(1);
     let task = args
         .next()
@@ -32,7 +32,7 @@ async fn start() -> Result<(), Error> {
         })
         .transpose()?;
     if args.next().is_some() {
-        return Err(Error::Invalid);
+        return Err(Error::Invalid.into());
     }
     match task {
         Some(Ok(Task::PrintSchema)) => {
@@ -48,8 +48,7 @@ async fn start() -> Result<(), Error> {
             return Ok(());
         }
         Some(Ok(Task::CheckConfig)) => {
-            config::load()?;
-            return Ok(());
+            return config::check();
         }
         Some(Err(task)) => {
             println!("{}", operate(task, config::load()?).await?);
@@ -58,14 +57,7 @@ async fn start() -> Result<(), Error> {
         None => (),
     }
     let settings = config::load()?;
-    let probe = match (&settings.security.probe_ca, config::Secret::ProbePem.read()) {
-        (Some(path), Some(pem)) => Probe::new(
-            &std::fs::read(path).map_err(|_| Error::Invalid)?,
-            pem.as_bytes(),
-        )?,
-        (None, None) => Probe::default(),
-        _ => return Err(Error::Invalid),
-    };
+    let probe = Probe::configured(&settings.security)?;
     run(settings, probe).await
 }
 #[tokio::main]
@@ -73,7 +65,7 @@ async fn main() -> ExitCode {
     match start().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Moe Next: {}", e.code());
+            eprintln!("Moe Next: {e}");
             ExitCode::FAILURE
         }
     }

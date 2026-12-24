@@ -1,6 +1,6 @@
 //! Node credentials. Only the fingerprint crosses the registry writer boundary.
 use crate::{
-    config::Secret,
+    config::{PEM_BEGIN, Secret, StartupResult},
     registry::{
         Error, Result,
         model::{Fingerprint, NodeId, Reason, Receipt},
@@ -99,13 +99,17 @@ pub(crate) struct Authority {
 }
 
 impl Authority {
-    pub fn load() -> Result<Option<Self>> {
-        Secret::IssuerCaPem.read().map(Self::parse).transpose()
+    pub fn load() -> StartupResult<Option<Self>> {
+        Secret::IssuerCaPem
+            .read()?
+            .map(Self::parse)
+            .transpose()
+            .map_err(|_| Secret::IssuerCaPem.invalid())
     }
 
     fn parse(input: Zeroizing<String>) -> Result<Self> {
         let blocks = pem::parse_many(input.as_bytes()).map_err(|_| Error::Invalid)?;
-        if blocks.len() != input.matches("-----BEGIN ").count()
+        if blocks.len() != input.matches(PEM_BEGIN).count()
             || blocks.len() != input.matches("-----END ").count()
         {
             return Err(Error::Invalid);

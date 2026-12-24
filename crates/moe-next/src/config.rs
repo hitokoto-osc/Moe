@@ -1,27 +1,80 @@
+mod diagnostic;
+
 use crate::registry::{Error, Result, model::Fingerprint};
 use axum::http::{HeaderValue, uri::Scheme};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use config::{Config, Environment, File};
+pub(crate) use diagnostic::Field;
+pub use diagnostic::{StartupError, StartupResult};
 use ipnet::Ipv4Net;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, num::NonZeroU16, path::PathBuf};
 use strum::{EnumString, IntoStaticStr};
 use url::Url;
+use zeroize::Zeroizing;
 
-#[derive(Clone, Copy, EnumString, IntoStaticStr)]
+const ENV_PREFIX: &str = "MOE_NEXT_";
+
+#[derive(Clone, Copy, EnumString, IntoStaticStr, strum::EnumMessage)]
 pub enum Secret {
-    #[strum(serialize = "MOE_NEXT_GATEWAY_KEY")]
+    #[strum(
+        serialize = "MOE_NEXT_GATEWAY_KEY",
+        message = "expected 64 lowercase hex characters"
+    )]
     GatewayKey,
-    #[strum(serialize = "MOE_NEXT_PROBE_PEM")]
+    #[strum(
+        serialize = "MOE_NEXT_PROBE_PEM",
+        message = "expected a PEM certificate chain and matching private key paired with security.probe_ca"
+    )]
     ProbePem,
-    #[strum(serialize = "MOE_NEXT_ISSUER_CA_PEM")]
+    #[strum(
+        serialize = "MOE_NEXT_ISSUER_CA_PEM",
+        message = "expected a valid intermediate CA chain and one matching PKCS#8 private key"
+    )]
     IssuerCaPem,
 }
 impl Secret {
-    pub fn read(self) -> Option<zeroize::Zeroizing<String>> {
+    pub(crate) fn read(self) -> StartupResult<Option<Zeroizing<String>>> {
         let key: &'static str = self.into();
-        std::env::var_os(key).map(|s| zeroize::Zeroizing::new(s.into_string().unwrap_or_default()))
+        let Some(raw) = std::env::var_os(key) else {
+            return Ok(None);
+        };
+        let value = Zeroizing::new(raw.into_string().map_err(|_| self.invalid())?);
+        Ok(Some(match self {
+            Self::GatewayKey => value,
+            Self::ProbePem | Self::IssuerCaPem => {
+                normalize_pem(value).ok_or_else(|| self.invalid())?
+            }
+        }))
     }
+}
+
+pub(crate) const PEM_BEGIN: &str = "-----BEGIN ";
+fn normalize_pem(value: Zeroizing<String>) -> Option<Zeroizing<String>> {
+    if !value.trim_start().starts_with(PEM_BEGIN) {
+        let mut decoded = Zeroizing::new(Vec::new());
+        STANDARD.decode_vec(value.as_bytes(), &mut decoded).ok()?;
+        let pem = std::str::from_utf8(&decoded).ok()?;
+        return pem
+            .trim_start()
+            .starts_with(PEM_BEGIN)
+            .then(|| Zeroizing::new(pem.to_owned()));
+    }
+    if value.contains(['\r', '\n']) || !value.contains(r"\n") {
+        return Some(value);
+    }
+    // Only expand the two line separators. All intermediate buffers are zeroized.
+    let mut result = Zeroizing::new(String::with_capacity(value.len()));
+    for line in value.split_inclusive(r"\n") {
+        if let Some(text) = line.strip_suffix(r"\n") {
+            result.push_str(text.strip_suffix(r"\r").unwrap_or(text));
+            result.push('\n');
+        } else {
+            result.push_str(line);
+        }
+    }
+    Some(result)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -130,41 +183,130 @@ fn allowed_internal_host(host: IpAddr, allow_non_loopback: bool) -> bool {
         IpAddr::V6(v6) => v6.is_unspecified() || v6.is_unique_local(),
     }
 }
-pub fn load() -> Result<Settings> {
-    let env = std::env::vars_os()
-        .filter_map(|(key, value)| {
-            let key = key.into_string().ok()?;
-            if !key.starts_with("MOE_NEXT_") || key.parse::<Secret>().is_ok() {
-                return None;
-            }
-            Some((key, value.into_string().ok()?))
-        })
-        .collect();
-    let mut settings: Settings = Config::builder()
+pub fn load() -> StartupResult<Settings> {
+    let mut env = std::collections::HashMap::new();
+    for (key, value) in std::env::vars_os() {
+        let Ok(key) = key.into_string() else { continue };
+        let Some(suffix) = key.strip_prefix(ENV_PREFIX) else {
+            continue;
+        };
+        if key.parse::<Secret>().is_ok() {
+            continue;
+        }
+        let value = value.into_string().map_err(|_| {
+            suffix
+                .to_ascii_lowercase()
+                .replace("__", ".")
+                .parse::<Field>()
+                .unwrap_or(Field::File)
+                .problem("expected a UTF-8 environment value")
+        })?;
+        env.insert(key, value);
+    }
+    let source = Config::builder()
         .add_source(File::with_name("config.yml"))
         .add_source(
-            Environment::with_prefix("MOE_NEXT")
+            Environment::with_prefix(ENV_PREFIX.trim_end_matches('_'))
                 .prefix_separator("_")
                 .separator("__")
                 .source(Some(env)),
         )
         .build()
-        .and_then(Config::try_deserialize)
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_| Field::File.invalid())?;
+    let mut settings: Settings =
+        serde_path_to_error::deserialize(source).map_err(StartupError::decode)?;
     if !allowed_internal_host(settings.internal.host, settings.internal.allow_non_loopback) {
-        return Err(Error::Invalid);
+        return Err(Field::InternalHost.invalid());
     }
     settings.issuer = crate::issuer::Authority::load()?;
     Ok(settings)
 }
+/// Template checks may omit runtime credentials. Validate any that are supplied.
+pub fn check() -> StartupResult<()> {
+    let settings = load()?;
+    if let Some(pem) = Secret::ProbePem.read()? {
+        crate::Probe::with_identity(&settings.security, &pem)?;
+    }
+    if let Some(raw) = Secret::GatewayKey.read()? {
+        crate::http::Gateway::new(
+            raw,
+            settings.security.origin,
+            settings.security.central_fingerprint,
+        )
+        .map_err(|_| Secret::GatewayKey.invalid())?;
+    }
+    Ok(())
+}
+
 pub fn schema() -> Result<String> {
     serde_json::to_string_pretty(&schemars::schema_for!(Settings)).map_err(|_| Error::Unavailable)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::allowed_internal_host;
+    use super::{Secret, Settings, StartupError, allowed_internal_host, normalize_pem};
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use std::net::IpAddr;
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn pem_transport_preserves_multiline_and_expands_only_single_line_separators() {
+        let pem = "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n";
+        for text in [
+            pem.to_owned(),
+            pem.replace('\n', r"\n"),
+            pem.replace('\n', r"\r\n"),
+            STANDARD.encode(pem),
+        ] {
+            assert_eq!(normalize_pem(Zeroizing::new(text)).unwrap().as_str(), pem);
+        }
+        let mixed = pem.replacen('\n', r"\n", 1);
+        assert_eq!(
+            normalize_pem(Zeroizing::new(mixed.clone()))
+                .unwrap()
+                .as_str(),
+            mixed
+        );
+        for bad in [
+            "not-base64!".to_owned(),
+            STANDARD.encode("not PEM"),
+            STANDARD.encode([0xff]),
+        ] {
+            assert!(normalize_pem(Zeroizing::new(bad)).is_none());
+        }
+    }
+
+    #[test]
+    fn decode_errors_discard_untrusted_values_and_keys() {
+        for yaml in [
+            "database: redaction-marker",
+            "security: {origin: redaction-marker}",
+            "redaction-marker: true",
+        ] {
+            let source = config::Config::builder()
+                .add_source(config::File::from_str(yaml, config::FileFormat::Yaml))
+                .build()
+                .unwrap();
+            let Err(error) = serde_path_to_error::deserialize::<_, Settings>(source) else {
+                panic!("invalid configuration accepted");
+            };
+            let error = StartupError::decode(error);
+            assert!(!format!("{error:?} {error}").contains("redaction-marker"));
+        }
+    }
+
+    #[test]
+    fn secret_diagnostics_only_contain_the_static_name_and_hint() {
+        for secret in [Secret::GatewayKey, Secret::ProbePem, Secret::IssuerCaPem] {
+            let name: &'static str = secret.into();
+            assert!(
+                secret
+                    .invalid()
+                    .to_string()
+                    .starts_with(&format!("invalid config: {name} (expected "))
+            );
+        }
+    }
 
     #[test]
     fn internal_listener_requires_opt_in_for_non_loopback_and_rejects_public_ips() {

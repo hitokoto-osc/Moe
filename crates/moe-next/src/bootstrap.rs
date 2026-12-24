@@ -1,8 +1,8 @@
 use crate::{
     collector,
-    config::{Secret, Settings},
+    config::{Field, Secret, Settings, StartupResult},
     http, logging,
-    registry::{self, Error, Probe, Result},
+    registry::{self, Error, Probe},
     storage,
 };
 use std::{net::IpAddr, num::NonZeroU16};
@@ -13,10 +13,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-async fn bind(host: IpAddr, port: NonZeroU16) -> Result<TcpListener> {
-    TcpListener::bind((host, port.get()))
-        .await
-        .map_err(|_| Error::Unavailable)
+async fn bind(host: IpAddr, port: NonZeroU16, field: Field) -> StartupResult<TcpListener> {
+    TcpListener::bind((host, port.get())).await.map_err(|_| {
+        field.problem("could not bind listener, check the local address and port availability")
+    })
 }
 async fn signal() -> std::io::Result<()> {
     #[cfg(unix)]
@@ -28,16 +28,22 @@ async fn signal() -> std::io::Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await
 }
-pub async fn run(s: Settings, probe: Probe) -> Result<()> {
+pub async fn run(s: Settings, probe: Probe) -> StartupResult<()> {
     let _log = logging::start()?;
     let gateway = http::Gateway::new(
-        Secret::GatewayKey.read().ok_or(Error::Invalid)?,
+        Secret::GatewayKey
+            .read()?
+            .ok_or_else(|| Secret::GatewayKey.invalid())?,
         s.security.origin,
         s.security.central_fingerprint,
-    )?;
-    let public = bind(s.public.host, s.public.port).await?;
-    let internal = bind(s.internal.host, s.internal.port).await?;
-    let (read, write) = storage::open(&s.database).await?;
+    )
+    .map_err(|_| Secret::GatewayKey.invalid())?;
+    let public = bind(s.public.host, s.public.port, Field::Public).await?;
+    let internal = bind(s.internal.host, s.internal.port, Field::Internal).await?;
+    let (read, write) = storage::open(&s.database).await.map_err(|_| {
+        Field::Database
+            .problem("could not open or migrate database, check connectivity and permissions")
+    })?;
     let mut allowed = s.security.additional_cidrs;
     allowed.push(s.security.allowed_cidr);
     let forwarder = crate::tsdb::Forwarder::new(&s.tsdb)?;
@@ -90,7 +96,7 @@ pub async fn run(s: Settings, probe: Probe) -> Result<()> {
         || !matches!(timeout(Duration::from_secs(10), writer).await, Ok(Ok(())))
         || !success
     {
-        return Err(Error::Unavailable);
+        return Err(Error::Unavailable.into());
     }
     tracing::info!("shutdown complete");
     Ok(())

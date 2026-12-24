@@ -10,6 +10,7 @@ pub mod command_log;
 pub mod corrections;
 pub mod credential_grants;
 pub mod hourly_rollups;
+pub mod ledger_publications;
 pub mod lifetime_totals;
 pub mod migration_manifests;
 pub mod node_credentials;

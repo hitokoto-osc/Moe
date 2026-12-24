@@ -1928,6 +1928,8 @@
       "Mark": {
         "type": "object",
         "required": [
+          "published_generation",
+          "awaiting_backup",
           "scope",
           "sealed_before",
           "generation",
@@ -1935,6 +1937,10 @@
           "manifest_hash"
         ],
         "properties": {
+          "awaiting_backup": {
+            "type": "boolean",
+            "description": "True until a backup receipt covers the current generation."
+          },
           "generation": {
             "type": "integer",
             "format": "int64"
@@ -1944,6 +1950,14 @@
           },
           "migration_id": {
             "type": "string"
+          },
+          "published_generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Latest independently confirmed generation, or null before first publication."
           },
           "scope": {
             "type": "string"

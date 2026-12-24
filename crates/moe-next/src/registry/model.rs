@@ -24,7 +24,7 @@ fn lower_hex<const N: usize>(s: &str) -> bool {
 }
 macro_rules! checked {
     ($name:ident, $valid:expr, $min:expr, $max:expr $(, $pat:expr)?) => {
-        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(try_from = "String")]
         pub struct $name(String);
         impl utoipa::PartialSchema for $name {

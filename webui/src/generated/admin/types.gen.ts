@@ -80,9 +80,17 @@ export type Manual = Enrollment & {
 };
 
 export type Mark = {
+    /**
+     * True until a backup receipt covers the current generation.
+     */
+    awaiting_backup: boolean;
     generation: number;
     manifest_hash: string;
     migration_id: string;
+    /**
+     * Latest independently confirmed generation, or null before first publication.
+     */
+    published_generation: number | null;
     scope: string;
     sealed_before: number;
 };

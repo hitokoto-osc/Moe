@@ -31,9 +31,11 @@ export const zLabel = z.string().min(1).max(96);
 export const zLifecycle = z.enum(["pending", "active", "draining", "retired"]);
 
 export const zMark = z.object({
+    awaiting_backup: z.boolean(),
     generation: z.int(),
     manifest_hash: z.string(),
     migration_id: z.string(),
+    published_generation: z.int().nullable(),
     scope: z.string(),
     sealed_before: z.int(),
 });

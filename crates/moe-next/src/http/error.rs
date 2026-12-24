@@ -51,6 +51,7 @@ pub(crate) struct Failure {
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
         let status = match self {
+            Self::Busy => StatusCode::TOO_MANY_REQUESTS,
             Self::Invalid => StatusCode::BAD_REQUEST,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Forbidden => StatusCode::FORBIDDEN,

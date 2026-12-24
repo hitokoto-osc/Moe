@@ -1,7 +1,10 @@
 use super::{Error, Probe, Proof, Result, model::*};
 use crate::collector::Observation;
+use crate::storage::Inventory;
 use crate::storage::{Gap, LedgerStore, Mark, Reader, RegistryStore, RegistryWriter};
+use arc_swap::ArcSwapOption;
 use ipnet::Ipv4Net;
+use std::sync::Arc;
 use std::{
     net::SocketAddrV4,
     time::{SystemTime, UNIX_EPOCH},
@@ -19,6 +22,10 @@ pub fn now() -> Result<i64> {
 }
 
 enum Job {
+    Settle(
+        Box<crate::ledger::rollup::Batch>,
+        oneshot::Sender<Result<crate::ledger::model::State>>,
+    ),
     Observe(Box<Observation>, oneshot::Sender<Result<()>>),
     Change {
         cmd: Box<Command>,
@@ -33,8 +40,9 @@ pub struct Registry {
     allowed: Vec<Ipv4Net>,
     probe: Probe,
     changes: watch::Receiver<u64>,
+    inventory: Arc<ArcSwapOption<Inventory>>,
 }
-pub fn writer(
+pub async fn writer(
     store: Reader,
     mut db: impl RegistryWriter,
     allowed: Vec<Ipv4Net>,
@@ -42,13 +50,29 @@ pub fn writer(
 ) -> (Registry, JoinHandle<()>) {
     let (queue, mut rx) = mpsc::channel::<Job>(128);
     let (publish, changes) = watch::channel(0u64);
+    let inventory = Arc::new(ArcSwapOption::from(
+        store.inventory().await.ok().map(Arc::new),
+    ));
+    let cache = inventory.clone();
+    let reader = store.clone();
     let worker = tokio::spawn(async move {
         while let Some(job) = rx.recv().await {
             match job {
+                Job::Settle(batch, reply) => {
+                    let result = match now() {
+                        Ok(t) => db.settle(*batch, t).await,
+                        Err(e) => Err(e),
+                    };
+                    let _ = reply.send(result);
+                }
                 Job::Observe(obs, reply) => {
                     let _ = reply.send(db.observe(&obs).await);
                 }
                 Job::Change { cmd, proof, reply } => {
+                    let reload = !matches!(cmd.action, Action::Heartbeat(..) | Action::Grant(..));
+                    if reload {
+                        cache.store(None);
+                    }
                     let result = match now() {
                         Ok(t) => db.execute(&cmd, proof, t).await,
                         Err(e) => Err(e),
@@ -61,6 +85,9 @@ pub fn writer(
                     {
                         publish.send_modify(|v| *v = v.wrapping_add(1));
                     }
+                    if reload || cache.load().is_none() {
+                        cache.store(reader.inventory().await.ok().map(Arc::new));
+                    }
                     let _ = reply.send(result);
                 }
             }
@@ -71,6 +98,7 @@ pub fn writer(
             store,
             queue,
             changes,
+            inventory,
             allowed,
             probe,
         },
@@ -78,12 +106,26 @@ pub fn writer(
     )
 }
 impl Registry {
+    pub async fn commit(
+        &self,
+        b: crate::ledger::rollup::Batch,
+    ) -> Result<crate::ledger::model::State> {
+        let (reply, rx) = oneshot::channel();
+        self.queue
+            .send(Job::Settle(Box::new(b), reply))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        rx.await.map_err(|_| Error::Unavailable)?
+    }
     fn permits(&self, a: SocketAddrV4) -> bool {
         a.port() == 9443
             && self.allowed.iter().any(|net| {
                 net.contains(a.ip())
                     && (a.ip().is_private() || (a.ip().is_loopback() && net.prefix_len() == 32))
             })
+    }
+    pub fn inventory(&self) -> Result<Arc<Inventory>> {
+        self.inventory.load_full().ok_or(Error::Unavailable)
     }
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changes.clone()

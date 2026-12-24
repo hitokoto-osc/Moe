@@ -39,14 +39,25 @@ pub async fn run(s: Settings, probe: Probe) -> Result<()> {
     let (read, write) = storage::open(&s.database).await?;
     let mut allowed = s.security.additional_cidrs;
     allowed.push(s.security.allowed_cidr);
-    let (registry, mut writer) = registry::writer(read, write, allowed, probe.clone());
+    let forwarder = crate::tsdb::Forwarder::new(&s.tsdb)?;
+    let (registry, mut writer) =
+        registry::writer(read.clone(), write, allowed, probe.clone()).await;
     let cancel = CancellationToken::new();
     let mut tasks = JoinSet::new();
     let (collector, view) = collector::new(registry.clone(), probe);
     tasks.spawn(collector.run(cancel.clone()));
+    let publisher = crate::ledger::Publisher::default();
+    let ledger = publisher.view(read.clone());
+    tasks.spawn(crate::ledger::run(
+        read,
+        registry.clone(),
+        s.tsdb,
+        publisher,
+        cancel.clone(),
+    ));
     for (listener, router) in [
-        (public, http::public(view)),
-        (internal, http::control(registry, gateway)),
+        (public, http::public(view, ledger)),
+        (internal, http::control(registry, gateway, forwarder)),
     ] {
         let token = cancel.clone();
         tasks.spawn(async move {

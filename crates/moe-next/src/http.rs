@@ -3,10 +3,12 @@ mod auth;
 mod error;
 mod openapi;
 mod public_v1;
+mod public_v2;
+mod remote;
 mod sd;
 mod webui;
 use crate::registry::{
-    Error, Registry,
+    Registry,
     model::{Command, Receipt},
 };
 pub use auth::Gateway;
@@ -28,6 +30,7 @@ use std::sync::Arc;
 pub struct Control {
     gateway: Arc<Gateway>,
     registry: Registry,
+    forwarder: crate::tsdb::Forwarder,
 }
 impl Control {
     async fn commit(&self, cmd: Command) -> Reply<Receipt> {
@@ -40,16 +43,13 @@ impl Control {
 struct Health {
     status: &'static str,
 }
-async fn placeholder() -> Error {
-    Error::Unavailable
-}
-pub fn public(view: crate::collector::View) -> Router {
+pub fn public(view: crate::collector::View, ledger: crate::ledger::View) -> Router {
     public_v1::routes(view)
         .route(
             "/healthz",
             get(|| async { TypedResponse::ok(Health { status: "ok" }) }),
         )
-        .route("/v2/statistic", get(placeholder))
+        .merge(public_v2::routes(ledger))
 }
 async fn headers(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
@@ -65,15 +65,17 @@ async fn headers(req: Request, next: Next) -> Response {
     );
     response
 }
-pub fn control(registry: Registry, gateway: Gateway) -> Router {
+pub fn control(registry: Registry, gateway: Gateway, forwarder: crate::tsdb::Forwarder) -> Router {
     Router::new()
         .nest("/admin/api/v1", admin::routes())
         .merge(sd::routes())
         .merge(webui::routes())
         .layer(DefaultBodyLimit::max(16384))
+        .route("/internal/write", axum::routing::post(remote::write))
         .layer(middleware::from_fn(headers))
         .with_state(Control {
             registry,
+            forwarder,
             gateway: Arc::new(gateway),
         })
 }

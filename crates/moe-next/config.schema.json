@@ -15,6 +15,15 @@
     },
     "security": {
       "$ref": "#/$defs/Security"
+    },
+    "tsdb": {
+      "$ref": "#/$defs/Settings",
+      "default": {
+        "backend": "victoria_metrics",
+        "read_port": 9081,
+        "receipt": null,
+        "write_port": 8428
+      }
     }
   },
   "additionalProperties": false,
@@ -25,6 +34,13 @@
     "security"
   ],
   "$defs": {
+    "Backend": {
+      "type": "string",
+      "enum": [
+        "victoria_metrics",
+        "greptime_db"
+      ]
+    },
     "Listener": {
       "type": "object",
       "properties": {
@@ -79,6 +95,37 @@
         "origin",
         "allowed_cidr"
       ]
+    },
+    "Settings": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/Backend",
+          "default": "victoria_metrics"
+        },
+        "read_port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 9081,
+          "maximum": 65535,
+          "minimum": 1
+        },
+        "receipt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "write_port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 8428,
+          "maximum": 65535,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

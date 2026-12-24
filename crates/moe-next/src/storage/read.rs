@@ -132,11 +132,25 @@ impl RegistryStore for Reader {
 }
 impl LedgerStore for Reader {
     async fn watermarks(&self) -> Result<Vec<Mark>> {
-        Ok(marks::Entity::find()
+        let tx = self.snapshot().await?;
+        let published_generation = book::latest(&tx).await?.map(|p| p.state.generation);
+        let rows = marks::Entity::find()
             .order_by_asc(marks::Column::Scope)
-            .into_model::<Mark>()
-            .all(&self.0)
-            .await?)
+            .all(&tx)
+            .await?;
+        tx.commit().await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Mark {
+                scope: row.scope,
+                sealed_before: row.sealed_before,
+                generation: row.generation,
+                migration_id: row.migration_id,
+                manifest_hash: row.manifest_hash,
+                published_generation,
+                awaiting_backup: Some(row.generation) != published_generation,
+            })
+            .collect())
     }
     async fn gaps(&self) -> Result<Vec<Gap>> {
         use hours::Column as C;

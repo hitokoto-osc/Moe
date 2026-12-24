@@ -15,6 +15,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
+    Busy,
     Invalid,
     Unauthorized,
     Forbidden,
@@ -27,6 +28,7 @@ pub enum Error {
 impl Error {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Busy => "too_many_requests",
             Self::Invalid => "invalid_request",
             Self::Unauthorized => "unauthorized",
             Self::Forbidden => "forbidden",

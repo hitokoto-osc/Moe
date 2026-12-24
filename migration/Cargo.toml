@@ -1,0 +1,12 @@
+[package]
+name = "migration"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sea-orm.workspace = true
+entity = { path = "../entity" }
+sea-orm-migration.workspace = true
+strum = { version = "0.28", features = ["derive"] }
+tokio = { version="1", features=["macros","rt-multi-thread"] }

@@ -1,0 +1,10 @@
+[package]
+name = "entity"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sea-orm.workspace = true
+strum = { version = "0.28", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }

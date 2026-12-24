@@ -6,6 +6,7 @@ mod public_v1;
 mod public_v2;
 mod remote;
 mod sd;
+mod status_ui;
 mod webui;
 use crate::registry::{
     Registry,
@@ -22,9 +23,10 @@ use axum::{
     routing::get,
 };
 use error::{Reply, TypedResponse};
-pub use openapi::spec as openapi;
+pub use openapi::{public_spec as public_openapi, spec as openapi};
 use serde::Serialize;
 use std::sync::Arc;
+use utoipa::ToSchema;
 
 #[derive(Clone)]
 pub struct Control {
@@ -39,17 +41,27 @@ impl Control {
         Ok(TypedResponse::ok(r).etag(revision))
     }
 }
-#[derive(Serialize)]
-struct Health {
+#[derive(Serialize, ToSchema)]
+pub(super) struct Health {
     status: &'static str,
+}
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    operation_id = "getHealthz",
+    tag = "public",
+    responses(
+        (status = 200, description = "Service liveness check", body = Health)
+    )
+)]
+pub(super) async fn healthz() -> TypedResponse<Health> {
+    TypedResponse::ok(Health { status: "ok" })
 }
 pub fn public(view: crate::collector::View, ledger: crate::ledger::View) -> Router {
     public_v1::routes(view)
-        .route(
-            "/healthz",
-            get(|| async { TypedResponse::ok(Health { status: "ok" }) }),
-        )
+        .route("/healthz", get(healthz))
         .merge(public_v2::routes(ledger))
+        .merge(status_ui::routes())
 }
 async fn headers(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;

@@ -48,6 +48,15 @@ impl Scope {
         std::iter::once(Self::All).chain(Site::iter().map(Self::Site))
     }
 }
+impl utoipa::PartialSchema for Scope {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::schema::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::String)
+            .enum_values(Some(Self::iter().map(Self::key)))
+            .into()
+    }
+}
+impl utoipa::ToSchema for Scope {}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
 #[serde(transparent)]
 pub struct Totals(pub BTreeMap<Scope, i64>);

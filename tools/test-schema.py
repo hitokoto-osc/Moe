@@ -14,6 +14,9 @@ if schema != json.loads((CRATE / 'config.schema.json').read_text(encoding='utf-8
 openapi = json.loads(subprocess.check_output([BINARY, '--print-openapi']))
 if openapi != json.loads((CRATE / 'admin.openapi.json').read_text(encoding='utf-8')):
     raise SystemExit('admin.openapi.json is stale')
+public_openapi = json.loads(subprocess.check_output([BINARY, '--print-public-openapi']))
+if public_openapi != json.loads((CRATE / 'public.openapi.json').read_text(encoding='utf-8')):
+    raise SystemExit('public.openapi.json is stale')
 with tempfile.TemporaryDirectory() as tmp:
     file = Path(tmp) / 'config.yml'
     sample = (CRATE / 'config.example.yml').read_text(encoding='utf-8')

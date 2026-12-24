@@ -13,6 +13,7 @@ use rollup::Batch;
 use std::io::Read;
 use tokio::time::{self, Duration, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
+pub(crate) use view::{Gap as LedgerGap, Grain, Point, Reason as GapReason};
 pub use view::{Publisher, Query, Response, View};
 
 #[derive(strum::EnumString)]

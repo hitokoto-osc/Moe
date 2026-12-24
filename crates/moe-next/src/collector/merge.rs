@@ -6,27 +6,28 @@ use crate::registry::model::{Label, NodeId};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use utoipa::ToSchema;
 
-#[derive(Deserialize, Serialize)]
-struct Memory {
+#[derive(Deserialize, Serialize, ToSchema)]
+pub(crate) struct Memory {
     total: f64,
     free: f64,
     usage: f64,
 }
-#[derive(Deserialize, Serialize, Clone, Default)]
-struct Hitokoto {
+#[derive(Deserialize, Serialize, Clone, Default, ToSchema)]
+pub(crate) struct Hitokoto {
     category: Option<Vec<String>>,
     total: u64,
     last_updated: i64,
 }
-#[derive(Deserialize, Serialize)]
-struct ServerStatus {
+#[derive(Deserialize, Serialize, ToSchema)]
+pub(crate) struct ServerStatus {
     memory: Memory,
     load: [f64; 3],
     hitokoto: Hitokoto,
 }
-#[derive(Serialize, Default)]
-struct Status {
+#[derive(Serialize, Default, ToSchema)]
+pub(crate) struct Status {
     load: [f64; 3],
     memory: f64,
     hitokoto: Hitokoto,
@@ -34,12 +35,17 @@ struct Status {
 }
 
 // Wide accumulators preserve exact sums across u64 peers.
-#[derive(Default, Deserialize, Serialize)]
-struct Series<T = u128> {
+#[derive(Default, Deserialize, Serialize, ToSchema)]
+pub(crate) struct Series<T = u128> {
+    #[schema(value_type = u64)]
     total: T,
+    #[schema(value_type = u64)]
     past_minute: T,
+    #[schema(value_type = u64)]
     past_hour: T,
+    #[schema(value_type = u64)]
     past_day: T,
+    #[schema(value_type = [u64; 24])]
     day_map: [T; 24],
 }
 impl Series {
@@ -53,10 +59,12 @@ impl Series {
         }
     }
 }
-#[derive(Default, Deserialize, Serialize)]
-struct All<T = u128> {
+#[derive(Default, Deserialize, Serialize, ToSchema)]
+pub(crate) struct All<T = u128> {
     #[serde(flatten)]
+    #[schema(value_type = Series)]
     series: Series<T>,
+    #[schema(value_type = [u64; 5])]
     five_minutes_map: [T; 5],
 }
 #[derive(Deserialize)]
@@ -100,17 +108,19 @@ impl Peer {
                 .all(|x| (0.0..=u64::MAX as f64).contains(x))
     }
 }
-#[derive(Default, Serialize)]
-struct Aggregate {
+#[derive(Default, Serialize, ToSchema)]
+pub(crate) struct Aggregate {
+    #[schema(value_type = All)]
     all: All,
+    #[schema(value_type = Option<BTreeMap<String, Series>>)]
     hosts: Option<BTreeMap<Site, Series>>,
 }
-#[derive(Serialize)]
-struct Down {
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Down {
     id: Label,
     start_timestamp: i64,
 }
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, ToSchema)]
 pub struct Statistic {
     version: String,
     children: Option<Vec<NodeId>>,

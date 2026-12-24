@@ -4,7 +4,7 @@ mod tests;
 use crate::registry::model::Instance;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use strum::{EnumIter, EnumString, IntoStaticStr};
+use strum::{EnumIter, EnumString, IntoEnumIterator, IntoStaticStr};
 
 #[derive(
     Clone,
@@ -44,6 +44,15 @@ impl TryFrom<String> for Site {
         value.parse()
     }
 }
+impl utoipa::PartialSchema for Site {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::schema::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::String)
+            .enum_values(Some(Self::iter().map(<&'static str>::from)))
+            .into()
+    }
+}
+impl utoipa::ToSchema for Site {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Counts {

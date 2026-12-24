@@ -317,6 +317,32 @@ class Registry(Process):
                 self.get(url.decode(), role=None, expected=401)
         else:
             self.get("/admin/ui/", expected=503)
+        self.get("/admin/ui/", expected=404, public=True)
+        self.get("/status", expected=404)
+        self.get("/status/", expected=404)
+        root_json = self.get("/", public=True, role=None,
+                             extra={"Accept": "text/html,application/xhtml+xml"})
+        self.assertEqual(root_json["code"], 200)
+        self.assertIn("build_info", root_json["data"])
+        conn = http.client.HTTPConnection("127.0.0.1", self.public, timeout=3)
+        try:
+            conn.request("GET", "/status")
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 307)
+            self.assertEqual(resp.getheader("Location"), "/status/")
+            self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+            self.assertIn("default-src 'self'", resp.getheader("Content-Security-Policy") or "")
+        finally:
+            conn.close()
+        if (ROOT / "status-ui/dist/index.html").exists():
+            page = self.get("/status/", public=True, role=None, raw=True)
+            assets = re.findall(rb'/status/assets/[\w.-]+\.(?:css|js|svg|woff2)', page)
+            self.assertGreaterEqual(len(set(assets)), 2)
+            for url in set(assets):
+                self.assertTrue(self.get(url.decode(), public=True, role=None, raw=True))
+        else:
+            self.get("/status/", public=True, role=None, expected=503)
 
     def test_enrollment_replay_clone_and_heartbeat(self):
         secret = secrets.token_hex(32)

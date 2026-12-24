@@ -1,0 +1,650 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Moe Next Public API",
+    "description": "Read-only public health, live v1 cluster statistics, and backup-confirmed v2 ledger statistics.",
+    "license": {
+      "name": ""
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "operationId": "getHealthz",
+        "responses": {
+          "200": {
+            "description": "Service liveness check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/statistic": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "operationId": "getV1Statistic",
+        "responses": {
+          "200": {
+            "description": "Merged live public v1 statistics (code=200 when published, code=-1 with empty data when unavailable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_V1StatisticData"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/statistic": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "operationId": "getV2Statistic",
+        "parameters": [
+          {
+            "name": "site",
+            "in": "query",
+            "description": "Target site scope (defaults to all)",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Scope"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive start Unix timestamp in whole UTC hours (must pair with to)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive end Unix timestamp in whole UTC hours (at most 12 calendar months)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "grain",
+            "in": "query",
+            "description": "Aggregation bucket grain (hour, day, or month in Asia/Taipei; at most 744 points)",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Grain"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Backup-confirmed permanent total and optional trend buckets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/V2StatisticResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many concurrent requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Confirmed ledger publication unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Aggregate": {
+        "type": "object",
+        "required": [
+          "all"
+        ],
+        "properties": {
+          "all": {
+            "$ref": "#/components/schemas/All"
+          },
+          "hosts": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Series"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "All": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Series"
+          },
+          {
+            "type": "object",
+            "required": [
+              "five_minutes_map"
+            ],
+            "properties": {
+              "five_minutes_map": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Down": {
+        "type": "object",
+        "required": [
+          "id",
+          "start_timestamp"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Label"
+          },
+          "start_timestamp": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Empty": {
+        "type": "object"
+      },
+      "Envelope_V1StatisticData": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "data",
+          "request_id",
+          "ts"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "data": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Statistic"
+              },
+              {
+                "$ref": "#/components/schemas/Empty"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ts": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Failure": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "revision": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Revision"
+              }
+            ]
+          }
+        }
+      },
+      "GapReason": {
+        "type": "string",
+        "enum": [
+          "missing_evidence",
+          "incomplete_coverage"
+        ]
+      },
+      "Grain": {
+        "type": "string",
+        "enum": [
+          "hour",
+          "day",
+          "month"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "Hitokoto": {
+        "type": "object",
+        "required": [
+          "total",
+          "last_updated"
+        ],
+        "properties": {
+          "category": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_updated": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Label": {
+        "type": "string",
+        "maxLength": 96,
+        "minLength": 1
+      },
+      "LedgerGap": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "reason"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/GapReason"
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Memory": {
+        "type": "object",
+        "required": [
+          "total",
+          "free",
+          "usage"
+        ],
+        "properties": {
+          "free": {
+            "type": "number",
+            "format": "double"
+          },
+          "total": {
+            "type": "number",
+            "format": "double"
+          },
+          "usage": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "NodeId": {
+        "type": "string",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$"
+      },
+      "Point": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "observed_s",
+          "expected_s",
+          "sealed"
+        ],
+        "properties": {
+          "delta": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_s": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "from": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "observed_s": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sealed": {
+            "type": "boolean"
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Revision": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 0
+      },
+      "Scope": {
+        "type": "string",
+        "enum": [
+          "all",
+          "api.a632079.me",
+          "api.hitokoto.cn",
+          "international.v1.hitokoto.cn",
+          "legacy.api.a632079.me",
+          "other",
+          "sslapi.hitokoto.cn",
+          "v1.hitokoto.cn"
+        ]
+      },
+      "Series": {
+        "type": "object",
+        "required": [
+          "total",
+          "past_minute",
+          "past_hour",
+          "past_day",
+          "day_map"
+        ],
+        "properties": {
+          "day_map": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "past_day": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "past_hour": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "past_minute": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ServerStatus": {
+        "type": "object",
+        "required": [
+          "memory",
+          "load",
+          "hitokoto"
+        ],
+        "properties": {
+          "hitokoto": {
+            "$ref": "#/components/schemas/Hitokoto"
+          },
+          "load": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "memory": {
+            "$ref": "#/components/schemas/Memory"
+          }
+        }
+      },
+      "Site": {
+        "type": "string",
+        "enum": [
+          "api.a632079.me",
+          "api.hitokoto.cn",
+          "international.v1.hitokoto.cn",
+          "legacy.api.a632079.me",
+          "other",
+          "sslapi.hitokoto.cn",
+          "v1.hitokoto.cn"
+        ]
+      },
+      "Statistic": {
+        "type": "object",
+        "required": [
+          "version",
+          "down_server",
+          "status",
+          "requests",
+          "last_updated"
+        ],
+        "properties": {
+          "children": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NodeId"
+            }
+          },
+          "down_server": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Down"
+            }
+          },
+          "last_updated": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requests": {
+            "$ref": "#/components/schemas/Aggregate"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "Status": {
+        "type": "object",
+        "required": [
+          "load",
+          "memory",
+          "hitokoto"
+        ],
+        "properties": {
+          "child_status": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ServerStatus"
+            }
+          },
+          "hitokoto": {
+            "$ref": "#/components/schemas/Hitokoto"
+          },
+          "load": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "memory": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "V1StatisticData": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Statistic"
+          },
+          {
+            "$ref": "#/components/schemas/Empty"
+          }
+        ]
+      },
+      "V2StatisticResponse": {
+        "type": "object",
+        "required": [
+          "site",
+          "generation",
+          "total",
+          "sealed_before",
+          "estimated_total",
+          "as_of",
+          "gaps"
+        ],
+        "properties": {
+          "as_of": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "estimated_total": {
+            "type": "string"
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LedgerGap"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "grain": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Grain"
+              }
+            ]
+          },
+          "points": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Point"
+            }
+          },
+          "sealed_before": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "site": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "total": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

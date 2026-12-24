@@ -69,6 +69,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           docker compose --env-file deploy/compose/node/.env.example -f deploy/compose/node/docker-compose.yml --profile tracing config --quiet
+          docker compose --env-file deploy/compose/node/.env.example -f deploy/compose/node/docker-compose.yml -f deploy/compose/node/snapshot.yml --profile tracing config --quiet
           docker compose --env-file deploy/compose/moe/.env.example -f deploy/compose/moe/docker-compose.yml --profile postgres config --quiet
           docker run --rm -v "$PWD/deploy/compose/moe/vm-read.conf:/etc/nginx/nginx.conf:ro" nginx:1.30-alpine nginx -t
           docker run --rm -v "$PWD/deploy/compose/node/otel-collector.yml:/etc/otelcol/config.yml:ro" \
@@ -78,6 +79,9 @@ jobs:
           docker run --rm -v "$PWD/deploy/compose:/config:ro" victoriametrics/vmagent:v1.122.0 \
             -promscrape.config=/config/moe/vmagent-infra.yml -promscrape.config.dryRun
           docker run --rm -v "$PWD/deploy/vmalert:/config:ro" victoriametrics/vmalert:v1.122.0 -rule=/config/rules.yml -dryRun
+      - name: Exercise bridge routing with SQLite and PostgreSQL
+        if: runner.os == 'Linux'
+        run: bash tools/test-compose-runtime.sh
       - run: python tools/test-schema.py
       - run: python -m unittest discover -s tests -v
       - name: Exercise the same suite on a disposable PostgreSQL cluster

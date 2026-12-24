@@ -1,15 +1,17 @@
 name: hitokoto-node
 
-# Linux host networking lets both sidecars reach the API's loopback-only listeners.
+# Only the API owns the bridge interface. Sidecars share its private loopback.
 services:
   hitokoto-api:
     image: docker.io/hitokoto/api:3.1.0-telemetry
-    network_mode: host
+    networks: [edge]
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     restart: unless-stopped
     stop_grace_period: 45s
     environment:
       HITOKOTO_API_NAME: ${HITOKOTO_SERVER_ID:?Set a unique server ID}
-      HITOKOTO_SERVER__HOSTS: 127.0.0.1
+      HITOKOTO_SERVER__HOSTS: 0.0.0.0
       HITOKOTO_SERVER__PORT: "8000"
       HITOKOTO_MANAGEMENT__ENABLED: "true"
       HITOKOTO_MANAGEMENT__PORT: "9108"
@@ -31,7 +33,7 @@ services:
 
   vmagent:
     image: victoriametrics/vmagent:v1.122.0
-    network_mode: host
+    network_mode: "service:hitokoto-api"
     restart: unless-stopped
     depends_on:
       hitokoto-api:
@@ -58,13 +60,17 @@ services:
   otel-collector:
     profiles: [tracing]
     image: otel/opentelemetry-collector-contrib:0.136.0
-    network_mode: host
+    network_mode: "service:hitokoto-api"
     restart: unless-stopped
     environment:
       OTLP_ENDPOINT: ${OTLP_ENDPOINT:-https://traces.example.invalid}
     command: ["--config=/etc/otelcol/config.yml"]
     volumes:
       - ./otel-collector.yml:/etc/otelcol/config.yml:ro
+
+networks:
+  edge:
+    driver: bridge
 
 volumes:
   api-data:

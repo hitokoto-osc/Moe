@@ -579,6 +579,9 @@ class MockVM(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.server.status != 204:
+            self.send_error(503)
+            return
         url = urlsplit(self.path)
         q = parse_qs(url.query)
         if url.path != "/api/v1/export" or 'node_id="n01"' not in q["match[]"][0]:
@@ -636,7 +639,7 @@ def remote_batch(ts, node=None):
 
 
 class Ledger(Process):
-    fixture = True
+    fixture = multiple = True
 
     def setUp(self):
         self.vm = ThreadingHTTPServer(("127.0.0.1", 0), MockVM)
@@ -718,6 +721,65 @@ class Ledger(Process):
         self.vm.status = 500
         write(batch, 503)
         self.assertEqual(self.sql("SELECT count(*) FROM lifetime_totals"), [(0,)])
+
+    def test_missing_node_and_stale_denominator(self):
+        self.enroll()
+        self.change(NODES, 0, dict(self.enrollment(node_id="n02", server_id="hk02", name="Hong Kong",
+                    instance_id=INSTANCE[::-1], source_id="disk-02", snapshot_addr="127.0.0.2:9443"),
+                    auth_fp=self.fp2))
+        self.change(NODES + "/n02/approve", 1, dict(reason="approved", source_verified=True))
+        deadline = time.monotonic()+12
+        while self.sql("SELECT count(*) FROM anchor_evidence WHERE node_id='n01'") != [(9,)]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.3)
+        self.stop()
+        for node, active in (("n01", CUT-3600), ("n02", CUT+3600)):
+            self.sql(f"UPDATE node_registry SET valid_from={active-3600}, valid_to={active} "
+                     f"WHERE revision=1 AND node_id='{node}'")
+            self.sql(f"UPDATE node_registry SET valid_from={active}, active_at={active} "
+                     f"WHERE revision=2 AND node_id='{node}'")
+        plan = dict(migration_id="partial", cutover=CUT, approved_by="reviewer",
+                    sources={"n01": "disk-01"}, evidence_hash="e"*64)
+        state = self.cli("freeze", plan)
+        self.confirm(state)
+        # Model a partial flush while the next TSDB read is unavailable.
+        self.vm.status = 503
+        rows = []
+        for index in range(1, 5):
+            for node in ("n01", "n02"):
+                if node == "n02" and index == 1:
+                    continue
+                seconds = 3500 if node == "n02" and index == 2 else 3600
+                ready = int(node != "n02" or index != 3)
+                for site in state["totals"]:
+                    if site == "all":
+                        continue
+                    delta = 10 if site == HOST else 0
+                    rows.append(f"('{node}','{site}',{CUT+3600*index},{delta},{seconds},"
+                                f"{seconds},0,{1-ready},1,{ready},{HOUR})")
+        self.sql("INSERT INTO hourly_rollups (node_id,site,hour_utc,delta,observed_s,expected_s,"
+                 "resets,estimated,revision,finalizable,updated_at) VALUES " + ",".join(rows))
+        self.start()
+        deadline = time.monotonic()+8
+        while True:
+            try:
+                summary = self.get(V2, public=True, role=None)
+                break
+            except AssertionError:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.2)
+        reasons = {g["from"]: g["reason"] for g in summary["gaps"]}
+        self.assertEqual(reasons[CUT+3*3600], "missing_evidence")
+        self.assertEqual(summary["estimated_total"], "1050")
+        for site in ("all", HOST):
+            q = f"{V2}?site={site}&from={CUT+3600}&to={CUT+5*3600}"
+            data = self.get(q, public=True, role=None)
+            self.assertEqual([p["delta"] for p in data["points"]], [None, None, None, "20"])
+            self.assertEqual([p["expected_s"] for p in data["points"]], [7200]*4)
+            self.assertEqual([p["observed_s"] for p in data["points"]], [3600, 7100, 7200, 7200])
+            self.assertEqual([g["reason"] for g in data["gaps"]],
+                             ["incomplete_coverage", "incomplete_coverage", "missing_evidence"])
+            self.assertEqual(data["estimated_total"], "1050")
 
     def test_freeze_replay_backup_and_recovery(self):
         self.enroll()

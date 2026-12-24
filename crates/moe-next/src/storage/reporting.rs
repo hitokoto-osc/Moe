@@ -1,6 +1,7 @@
 use super::{
     Reader,
     book::{latest, state},
+    settlement::{Expected, work},
 };
 use crate::collector::Site;
 use crate::{
@@ -40,6 +41,9 @@ impl NodeHour {
         {
             return Err(Error::Unavailable);
         }
+        if self.sites > 0 && self.data.expected != row.expected_s {
+            self.data.complete = false;
+        }
         self.sites += 1;
         self.data.observed = self.data.observed.min(row.observed_s);
         self.data.expected = self.data.expected.max(row.expected_s);
@@ -54,16 +58,24 @@ impl NodeHour {
             && row.resets == 0;
         Ok(())
     }
-    fn finish(self, trend: &mut Trend, since: i64, count: usize) -> Result<()> {
+    fn finish(
+        self,
+        trend: &mut Trend,
+        since: i64,
+        count: usize,
+        remaining: &mut Expected,
+    ) -> Result<()> {
         let data = self.data;
-        let valid = data.complete && self.sites == count;
+        let expected = remaining.remove(&(self.id, self.hour)).unwrap_or_default();
+        let valid =
+            expected > 0 && data.expected == expected && data.complete && self.sites == count;
         let sum = trend.grouped.entry(self.hour).or_insert_with(|| Summary {
             complete: true,
             ..Default::default()
         });
         sum.complete &= valid;
-        sum.expected += data.expected;
-        sum.observed += data.observed;
+        sum.expected += expected;
+        sum.observed += data.observed.min(expected);
         sum.delta = sum
             .delta
             .checked_add(data.delta)
@@ -126,67 +138,93 @@ impl Reader {
     }
 }
 pub trait RollupStore {
-    async fn hours(&self, head: &State, scope: Scope, from: i64, to: i64) -> Result<Trend>;
+    async fn hours(
+        &self,
+        head: &State,
+        scope: Scope,
+        from: i64,
+        to: i64,
+        now: i64,
+    ) -> Result<Trend>;
 }
 impl RollupStore for Reader {
-    async fn hours(&self, head: &State, scope: Scope, from: i64, to: i64) -> Result<Trend> {
+    async fn hours(
+        &self,
+        head: &State,
+        scope: Scope,
+        from: i64,
+        to: i64,
+        now: i64,
+    ) -> Result<Trend> {
         use hours::Column as C;
         let tx = self.snapshot().await?;
         let published = latest(&tx).await?.ok_or(Error::Unavailable)?;
         if published.state != *head {
             return Err(Error::Unavailable);
         }
-        let mut query = hours::Entity::find().filter(
-            sea_orm::Condition::any()
-                .add(C::HourUtc.gte(head.sealed_before))
-                .add(
-                    sea_orm::Condition::all()
-                        .add(C::HourUtc.gte(from))
-                        .add(C::HourUtc.lt(to)),
-                ),
-        );
-        if scope != Scope::All {
-            query = query.filter(C::Site.eq(scope.key()));
-        }
         let mut trend = Trend {
             grouped: BTreeMap::new(),
             estimated: head.totals.get(scope)?,
         };
-        let count = if scope == Scope::All {
-            Site::iter().count()
-        } else {
-            1
-        };
-        let mut pending: Option<NodeHour> = None;
-        let mut stream = query
-            .order_by_asc(C::HourUtc)
-            .order_by_asc(C::NodeId)
-            .stream(&tx)
-            .await?;
-        while let Some(row) = stream.try_next().await? {
-            if pending
-                .as_ref()
-                .is_some_and(|g| g.hour != row.hour_utc || g.id != row.node_id)
-                && let Some(g) = pending.take()
-            {
-                g.finish(&mut trend, head.sealed_before, count)?;
+        // Disjoint ranges keep the estimate independent of the selected period.
+        // Bound expected membership memory even for year-long queries or a stalled ledger.
+        let end = now / HOUR * HOUR;
+        for (mut start, stop) in [
+            (from, to.min(head.sealed_before)),
+            (head.sealed_before, end),
+        ] {
+            while start < stop {
+                let next = stop.min(start + 31 * 24 * HOUR);
+                let mut remaining = work(&tx, start, next).await?;
+                let mut query = hours::Entity::find()
+                    .filter(C::HourUtc.gte(start))
+                    .filter(C::HourUtc.lt(next));
+                if scope != Scope::All {
+                    query = query.filter(C::Site.eq(scope.key()));
+                }
+                let count = if scope == Scope::All {
+                    Site::iter().count()
+                } else {
+                    1
+                };
+                let mut pending: Option<NodeHour> = None;
+                let mut stream = query
+                    .order_by_asc(C::HourUtc)
+                    .order_by_asc(C::NodeId)
+                    .stream(&tx)
+                    .await?;
+                while let Some(row) = stream.try_next().await? {
+                    if pending
+                        .as_ref()
+                        .is_some_and(|g| g.hour != row.hour_utc || g.id != row.node_id)
+                        && let Some(g) = pending.take()
+                    {
+                        g.finish(&mut trend, head.sealed_before, count, &mut remaining)?;
+                    }
+                    pending
+                        .get_or_insert_with(|| NodeHour {
+                            hour: row.hour_utc,
+                            id: row.node_id.clone(),
+                            sites: 0,
+                            data: Summary {
+                                observed: HOUR,
+                                complete: true,
+                                ..Default::default()
+                            },
+                        })
+                        .include(row)?;
+                }
+                drop(stream);
+                if let Some(g) = pending {
+                    g.finish(&mut trend, head.sealed_before, count, &mut remaining)?;
+                }
+                for ((_, hour), seconds) in remaining {
+                    let summary = trend.grouped.entry(hour).or_default();
+                    summary.complete = false;
+                    summary.expected += seconds;
+                }
+                start = next;
             }
-            pending
-                .get_or_insert_with(|| NodeHour {
-                    hour: row.hour_utc,
-                    id: row.node_id.clone(),
-                    sites: 0,
-                    data: Summary {
-                        observed: HOUR,
-                        complete: true,
-                        ..Default::default()
-                    },
-                })
-                .include(row)?;
-        }
-        drop(stream);
-        if let Some(g) = pending {
-            g.finish(&mut trend, head.sealed_before, count)?;
         }
         tx.commit().await?;
         Ok(trend)

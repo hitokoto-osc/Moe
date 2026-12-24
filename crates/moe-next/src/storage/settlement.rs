@@ -15,8 +15,8 @@ use sea_orm::{
 use std::collections::BTreeMap;
 use strum::IntoEnumIterator;
 
-type Expected = BTreeMap<(String, i64), i64>;
-async fn work(tx: &Tx, from: i64, to: i64) -> Result<Expected> {
+pub(super) type Expected = BTreeMap<(String, i64), i64>;
+pub(super) async fn work(tx: &Tx, from: i64, to: i64) -> Result<Expected> {
     let mut expected = Expected::new();
     for (n, end) in intervals(tx, from, to).await? {
         let mut t = from

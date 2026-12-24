@@ -36,7 +36,7 @@ Example response
 }
 ```
 
-Counts are decimal strings. Only `total` is permanent. The estimate adds complete node increments at or after the published watermark and can change on replay. Times are integer seconds. Coverage sums node seconds, counting each node once for `all`. Incomplete buckets carry a null delta and an explicit missing-evidence or incomplete-coverage interval. Missing measurements are never presented as zero traffic. Summary requests omit grain and points. A historical correction affects permanent totals without rewriting old points.
+Counts are decimal strings. Only `total` is permanent. The estimate adds complete node increments at or after the published watermark and can change on replay. Times are integer seconds. Coverage sums node seconds, counting each node once for `all`. Incomplete buckets carry a null delta and an explicit missing-evidence or incomplete-coverage interval. The same read transaction checks every node-hour against the committed registry intervals. A missing node or stale denominator invalidates the entire point. The expected seconds still include every eligible node. Summary and trend gaps use the same coverage test. Missing measurements are never presented as zero traffic. Summary requests omit grain and points. A historical correction affects permanent totals without rewriting old points.
 
 ## Private data plane
 

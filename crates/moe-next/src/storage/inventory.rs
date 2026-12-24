@@ -47,10 +47,11 @@ impl Inventory {
 }
 impl Reader {
     pub async fn inventory(&self) -> Result<Inventory> {
+        let tx = self.snapshot().await?;
         let mut snapshot = Inventory::default();
         for row in nodes::Entity::find()
             .order_by_asc(nodes::Column::Revision)
-            .all(&self.0)
+            .all(&tx)
             .await?
         {
             let end = row.valid_to;
@@ -73,13 +74,14 @@ impl Reader {
                 mode: n.mode,
             });
         }
-        for credential in creds::Entity::find().all(&self.0).await? {
+        for credential in creds::Entity::find().all(&tx).await? {
             snapshot
                 .credentials
                 .entry(credential.node_id)
                 .or_default()
                 .push((credential.auth_fp.try_into()?, credential.expires_at));
         }
+        tx.commit().await?;
         Ok(snapshot)
     }
 }

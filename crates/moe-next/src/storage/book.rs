@@ -257,7 +257,7 @@ impl Manifest {
         let mut all = BTreeMap::new();
         for (node, _) in intervals(tx, t, t + 1).await? {
             let id = node.node_id.as_str();
-            if plan.sources.get(id) != Some(&node.source_id)
+            if plan.sources.get(&node.node_id) != Some(&node.source_id)
                 || !origin.insert(node.source_id.as_str().to_owned())
             {
                 return Err(Error::Conflict);

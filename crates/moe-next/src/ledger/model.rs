@@ -143,7 +143,7 @@ pub struct Fork {
 pub struct Plan {
     pub migration_id: NodeId,
     pub cutover: i64,
-    pub sources: BTreeMap<String, NodeId>,
+    pub sources: BTreeMap<NodeId, NodeId>,
     #[serde(default)]
     pub forks: Vec<Fork>,
     pub approved_by: NodeId,

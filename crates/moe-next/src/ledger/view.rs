@@ -71,6 +71,15 @@ pub struct Response {
     points: Option<Vec<Point>>,
 }
 
+impl Reason {
+    fn for_coverage(observed: i64, expected: i64) -> Self {
+        if observed < expected {
+            Self::IncompleteCoverage
+        } else {
+            Self::MissingEvidence
+        }
+    }
+}
 impl Query {
     fn windows(self) -> Result<Vec<(i64, i64)>> {
         let (mut t, to) = match (self.from, self.to) {
@@ -128,7 +137,7 @@ async fn render(
     now: i64,
 ) -> Result<Response> {
     let trend = store
-        .hours(head, q.site, q.from.unwrap_or(0), q.to.unwrap_or(0))
+        .hours(head, q.site, q.from.unwrap_or(0), q.to.unwrap_or(0), now)
         .await?;
     let grouped = trend.grouped;
     let estimated = trend.estimated;
@@ -162,24 +171,22 @@ async fn render(
             gaps.push(Gap {
                 from,
                 to,
-                reason: if p.observed_s < p.expected_s {
-                    Reason::IncompleteCoverage
-                } else {
-                    Reason::MissingEvidence
-                },
+                reason: Reason::for_coverage(p.observed_s, p.expected_s),
             });
         }
         points.push(p);
     }
     if q.from.is_none() {
-        for (&t, g) in grouped.range(head.sealed_before..).take(744) {
-            if !g.complete {
-                gaps.push(Gap {
-                    from: t,
-                    to: t + HOUR,
-                    reason: Reason::IncompleteCoverage,
-                });
-            }
+        for (&t, g) in grouped
+            .range(head.sealed_before..)
+            .filter(|(_, g)| !g.complete)
+            .take(744)
+        {
+            gaps.push(Gap {
+                from: t,
+                to: t + HOUR,
+                reason: Reason::for_coverage(g.observed, g.expected),
+            });
         }
     }
     Ok(Response {

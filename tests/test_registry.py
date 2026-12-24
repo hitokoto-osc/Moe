@@ -1,4 +1,5 @@
 """Offline process tests. Each case has a fresh database and disposable identities."""
+import base64
 import concurrent.futures
 import datetime
 import hashlib
@@ -452,11 +453,10 @@ class Registry(Process):
         self.assertEqual(self.proc.wait(timeout=12), 0)
 
 
-class Issuance(Process):
+class Certificates:
     """No key material is written to the fixture directory or passed on argv."""
-    path = NODES + "/n01/issue"
 
-    def setUp(self):
+    def make_issuer(self):
         def name(value):
             return x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, value)])
 
@@ -477,6 +477,89 @@ class Issuance(Process):
         self.chain = (self.ca.public_bytes(pem) + root.public_bytes(pem)).decode()
         self.issuer = self.chain + key.private_bytes(
             pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+
+
+class Startup(Certificates, unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.sample = (ROOT / "crates/moe-next/config.example.yml").read_text(encoding="utf-8")
+        self.make_issuer()
+        (self.dir / "ca.pem").write_text(self.chain, encoding="ascii")
+
+    def check(self, field=None, *, config=None, launch=False, **overrides):
+        (self.dir / "config.yml").write_text(config or self.sample, encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
+        command = [BIN / ("moe-next" + EXE)]
+        if not launch:
+            command.append("--check-config")
+        result = subprocess.run(command, cwd=self.dir, env=env | overrides, capture_output=True, timeout=10)
+        output = result.stdout + result.stderr + b"".join(
+            path.read_bytes() for path in (self.dir / "log").glob("moe-next.log*"))
+        # Never print captured output or the inputs, even when an assertion fails.
+        for marker in ("redaction-marker", "-----BEGIN", "PRIVATE KEY", "control.example.invalid",
+                       self.issuer.splitlines()[-2], base64.b64encode(self.issuer.encode()).decode()[:40]):
+            self.assertFalse(marker.encode() in output)
+        for value in overrides.values():
+            if len(value) >= 16:
+                self.assertFalse(value.encode() in output)
+        if field is None:
+            self.assertEqual(result.returncode, 0)
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(f"invalid config: {field} (".encode() in result.stderr, field)
+
+    def test_file_and_override_diagnostics(self):
+        for old, field in [(ORIGIN, "security.origin"), ("8081", "internal.port"),
+                           ("10.24.0.0/16", "security.allowed_cidr"), ("sqlite://moe.db", "database"),
+                           ("victoria_metrics", "tsdb.backend")]:
+            self.check(field, config=self.sample.replace(old, "redaction-marker"))
+        self.check("security.origin", config=self.sample.replace("  origin: " + ORIGIN, ""))
+        self.check("config.yml", config="redaction-marker: [")
+        self.check("config.yml", config=self.sample + "\nredaction-marker: true\n")
+        for name in ("DATABASE", "PUBLIC__PORT", "SECURITY__ORIGIN", "TSDB__HOST",
+                     "SECURITY__CENTRAL_FINGERPRINT", "INTERNAL__ALLOW_NON_LOOPBACK"):
+            field = "MOE_NEXT_" + name
+            self.check(field, **{field: "https://redaction-marker.invalid/path"})
+        self.check("MOE_NEXT_INTERNAL__HOST", MOE_NEXT_INTERNAL__HOST="0.0.0.0")
+        self.check(MOE_NEXT_INTERNAL__HOST="0.0.0.0", MOE_NEXT_INTERNAL__ALLOW_NON_LOOPBACK="true")
+
+    def test_startup_credentials(self):
+        self.check("MOE_NEXT_GATEWAY_KEY", launch=True)
+        self.check("MOE_NEXT_GATEWAY_KEY", launch=True, MOE_NEXT_GATEWAY_KEY=secrets.token_hex(31))
+        self.check("MOE_NEXT_GATEWAY_KEY", MOE_NEXT_GATEWAY_KEY="AA" + secrets.token_hex(31))
+        self.check("MOE_NEXT_PROBE_PEM", launch=True, MOE_NEXT_SECURITY__PROBE_CA="ca.pem")
+        self.check("security.probe_ca", launch=True, MOE_NEXT_PROBE_PEM=self.issuer)
+        self.check("MOE_NEXT_SECURITY__PROBE_CA", launch=True, MOE_NEXT_PROBE_PEM=self.issuer,
+                   MOE_NEXT_SECURITY__PROBE_CA="redaction-marker.pem")
+        self.check(MOE_NEXT_SECURITY__PROBE_CA="ca.pem")  # offline template, no credentials
+        (self.dir / "ca.pem").write_text("redaction-marker", encoding="ascii")
+        self.check("MOE_NEXT_SECURITY__PROBE_CA", MOE_NEXT_PROBE_PEM=self.issuer,
+                   MOE_NEXT_SECURITY__PROBE_CA="ca.pem")
+
+    def test_pem_transports(self):
+        for bundle in (self.issuer, self.issuer.replace("\n", r"\n"), self.issuer.replace("\n", r"\r\n"),
+                       base64.b64encode(self.issuer.encode()).decode()):
+            self.check(MOE_NEXT_PROBE_PEM=bundle, MOE_NEXT_SECURITY__PROBE_CA="ca.pem",
+                       MOE_NEXT_ISSUER_CA_PEM=bundle)
+
+    def test_bad_pem_fails_closed(self):
+        wrong_key = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        for bundle in ("redaction-marker!", r"-----BEGIN CERTIFICATE-----\nredaction-marker\n",
+                       base64.b64encode(b"\xff").decode(), base64.b64encode(self.chain.encode()).decode(),
+                       self.chain + wrong_key.decode()):
+            self.check("MOE_NEXT_ISSUER_CA_PEM", launch=True, MOE_NEXT_ISSUER_CA_PEM=bundle)
+            self.check("MOE_NEXT_PROBE_PEM", launch=True, MOE_NEXT_PROBE_PEM=bundle,
+                       MOE_NEXT_SECURITY__PROBE_CA="ca.pem")
+
+
+class Issuance(Certificates, Process):
+    path = NODES + "/n01/issue"
+
+    def setUp(self):
+        self.make_issuer()
         super().setUp()
         self.assertTrue(self.get(ADMIN + "/session")["ca_issuer_enabled"])
         self.change(NODES, 0, self.manual())

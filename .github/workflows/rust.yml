@@ -25,7 +25,9 @@ jobs:
         with:
           node-version: '24'
           cache: pnpm
-          cache-dependency-path: webui/pnpm-lock.yaml
+          cache-dependency-path: |
+            webui/pnpm-lock.yaml
+            status-ui/pnpm-lock.yaml
       - name: Build SPA and generate route types
         working-directory: webui
         run: |
@@ -37,6 +39,18 @@ jobs:
       - name: Check WebUI formatting
         if: runner.os == 'Linux'
         working-directory: webui
+        run: pnpm run format:check
+      - name: Build Status Page SPA and verify Public OpenAPI codegen
+        working-directory: status-ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run codegen
+          git diff --exit-code -- src/generated/public
+          pnpm run build
+          pnpm run typecheck
+      - name: Check Status Page formatting
+        if: runner.os == 'Linux'
+        working-directory: status-ui
         run: pnpm run format:check
       - run: rustup show active-toolchain
       - run: cargo fmt --all -- --check

@@ -13,6 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
+use utoipa::IntoParams;
 
 pub fn routes() -> Router<Control> {
     Router::new()
@@ -77,9 +78,12 @@ pub(super) async fn gaps(_: Session, State(c): State<Control>) -> Reply<Vec<Gap>
     Ok(TypedResponse::ok(c.registry.gaps().await?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub(super) struct View {
+    /// Optional edge node ID for peer-filtered HTTP SD view
+    #[param(nullable = false)]
     node_id: Option<NodeId>,
 }
 
@@ -88,9 +92,7 @@ pub(super) struct View {
     path = "/admin/api/v1/targets",
     operation_id = "listTargets",
     tag = "admin",
-    params(
-        ("node_id" = Option<NodeId>, Query, description = "Optional edge node ID for peer-filtered HTTP SD view")
-    ),
+    params(View),
     responses(
         (status = 200, description = "Prometheus HTTP SD target groups", body = [Group]),
         (status = 400, description = "Invalid query parameter", body = Failure),
@@ -126,14 +128,19 @@ pub(super) async fn nodes(_: Session, State(c): State<Control>) -> Reply<Vec<Nod
     Ok(TypedResponse::ok(c.registry.list().await?))
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Path)]
+pub(super) struct NodePath {
+    /// Node identifier
+    id: NodeId,
+}
+
 #[utoipa::path(
     get,
     path = "/admin/api/v1/nodes/{id}",
     operation_id = "getNode",
     tag = "admin",
-    params(
-        ("id" = NodeId, Path, description = "Node identifier")
-    ),
+    params(NodePath),
     responses(
         (status = 200, description = "Node detail", body = Node),
         (status = 401, description = "Unauthorized", body = Failure),
@@ -145,9 +152,9 @@ pub(super) async fn nodes(_: Session, State(c): State<Control>) -> Reply<Vec<Nod
 pub(super) async fn node(
     _: Session,
     State(c): State<Control>,
-    Path(id): Path<NodeId>,
+    Path(path): Path<NodePath>,
 ) -> Reply<Node> {
-    let n = c.registry.node(&id).await?;
+    let n = c.registry.node(&path.id).await?;
     let rev = n.revision;
     Ok(TypedResponse::ok(n).etag(rev))
 }
@@ -228,7 +235,7 @@ macro_rules! endpoint {
             operation_id = $op,
             tag = "admin",
             params(
-                ("id" = NodeId, Path, description = "Node identifier"),
+                NodePath,
                 ("X-CSRF-Token" = String, Header, description = "CSRF token from current session"),
                 ("Idempotency-Key" = CommandKey, Header, description = "Idempotency key for command replay safety"),
                 ("If-Match" = String, Header, description = "Expected node revision ETag"),
@@ -249,11 +256,11 @@ macro_rules! endpoint {
         pub(super) async fn $name(
             s: Session,
             State(c): State<Control>,
-            Path(id): Path<NodeId>,
+            Path(path): Path<NodePath>,
             cond: Conditions,
             Payload(data): Payload<$payload>,
         ) -> Reply<Receipt> {
-            c.commit(cond.command(s.actor(), id, Action::$variant(data)))
+            c.commit(cond.command(s.actor(), path.id, Action::$variant(data)))
                 .await
         }
     };

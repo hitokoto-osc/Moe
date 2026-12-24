@@ -226,11 +226,16 @@ and the registered node and instance IDs as specified in the protocol.
 Neither vmagent nor the API sends these heartbeats. Check inventory,
 approval state and the latest heartbeat in the admin console.
 
-### Enable Sentry and OTLP tracing
+### Configure Sentry and OTLP tracing
 
-Inject an HTTPS project DSN as `HITOKOTO_SENTRY__DSN` and set
-`HITOKOTO_SENTRY__ENVIRONMENT=production` before recreating the API.
-An empty DSN disables Sentry. For tracing, set
+The template sets `HITOKOTO_SENTRY__ENVIRONMENT=production` and inherits
+the image's Sentry default. To disable error reporting before startup,
+uncomment `HITOKOTO_SENTRY__SAMPLE_RATE=0` or set an explicitly empty
+`HITOKOTO_SENTRY__DSN=` in the node's `.env`. To use your own project,
+inject its HTTPS DSN as `HITOKOTO_SENTRY__DSN` and remove any zero sample
+rate. Recreate the API with `docker compose up -d hitokoto-api`.
+
+Tracing is off by default. To enable it, set
 `HITOKOTO_TELEMETRY__EXPORTER=otlp`, choose a sample rate such as
 `HITOKOTO_TELEMETRY__SAMPLE_RATE=0.01` and point `OTLP_ENDPOINT` at the
 trusted HTTPS OTLP/HTTP backend base URL. Configure exporter authentication

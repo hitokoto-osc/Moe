@@ -69,7 +69,10 @@ def main():
     center = moe["docker-compose.yml"]["services"]
     assert edge["otel-collector"]["profiles"] == ["tracing"]
     assert center["postgres"]["profiles"] == ["postgres"]
-    assert edge["hitokoto-api"]["environment"]["HITOKOTO_MANAGEMENT__PORT"] == "9108"
+    env_vars = edge["hitokoto-api"]["environment"]
+    assert env_vars["HITOKOTO_MANAGEMENT__PORT"] == "9108"
+    assert env_vars["HITOKOTO_SENTRY__DSN"] is None
+    assert env_vars["HITOKOTO_SENTRY__SAMPLE_RATE"] is None
     assert node["vmagent.yml"]["scrape_configs"][0]["static_configs"][0]["targets"] == [
         "127.0.0.1:9108"
     ]

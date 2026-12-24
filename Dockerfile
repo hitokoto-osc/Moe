@@ -7,7 +7,8 @@ WORKDIR /src/webui
 COPY webui/package.json webui/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY webui/ ./
-RUN pnpm run build
+# Keep Vite's preview listener and the prerender fetch on the same loopback address.
+RUN NODE_OPTIONS=--dns-result-order=ipv4first pnpm run build
 
 FROM pnpm AS status
 WORKDIR /src/status-ui

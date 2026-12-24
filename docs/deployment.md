@@ -2,7 +2,7 @@
 
 Use the [center stack](../deploy/compose/moe/) on a dedicated Linux host
 and one [node stack](../deploy/compose/node/) per independent API instance.
-These examples use Docker Engine with the Compose v2 CLI or newer. Run
+Use Docker Engine 28 or later and a current Docker Compose v2 or newer. Run
 commands from the indicated directory. Keep the repository layout intact
 so the relative Grafana and alert mounts resolve.
 
@@ -19,21 +19,45 @@ Moe → :9081 → raw VM export    Grafana / vmalert → :9082 / :9083 → VM qu
 
 ## 1. Establish the boundaries
 
-The [host network](https://docs.docker.com/engine/network/drivers/host/)
-lets the API sidecars share its loopback address. Moe requires loopback for
-its control listener and both TSDB connections. Reserve these ports, isolate
-each host from untrusted workloads and firewall all private interfaces.
-A loopback port is accessible to other processes on the same host. The
-PostgreSQL profile publishes only to host loopback. Do not expose the
-Docker daemon, database, internal API or metrics to the Internet.
+Each project has its own [Compose bridge](https://docs.docker.com/compose/how-tos/networking/).
+The API owns the node network namespace. Its sidecars join it with
+`network_mode: "service:hitokoto-api"`. At the center, Nginx (`vm-read`)
+owns the namespace shared by Moe, VictoriaMetrics, vmagent, vmalert and
+Grafana. PostgreSQL has its own address on the center bridge. The stacks
+can coexist on one host because each has its own loopback interface.
 
-| Host | Local ports | Ingress to provision separately |
+[Published ports](https://docs.docker.com/engine/network/port-publishing/)
+forward to the container's bridge IP. Nginx accepts TCP there on distinct
+ports and relays the original bytes to the loopback-only applications.
+Moe still enforces loopback for its control listener. The host bindings
+below default to IPv4 loopback. Adjust host ports in `.env` and update
+the corresponding host proxy and check commands.
+
+| Host endpoint | Bridge destination | Inside the shared namespace |
 | --- | --- | --- |
-| Center | 8080 public backend, 8081 control, 8428 VM, 8429 infrastructure agent, 8880 vmalert, 9081–9083 read proxies, 3000 Grafana, optional 5432 PostgreSQL | Public HTTPS on 443, authenticated operator gateway, private mTLS listener on a **specific private IP** at 8081, private Grafana access |
-| Node | 8000 API, 9108 management, 8429 vmagent, optional 4318 tracing | Public application HTTPS, private node IP on 9443 for snapshots |
-| External | Alertmanager, Sentry, OTLP backend, backup storage | Configure their authentication, availability and retention independently |
+| Center `127.0.0.1:8080` | `vm-read:18080` | Moe public `127.0.0.1:8080` |
+| Center `127.0.0.1:8081` | `vm-read:18081` | Moe control `127.0.0.1:8081` |
+| Center `127.0.0.1:3000` | `vm-read:13000` | Grafana `127.0.0.1:3000` |
+| Node `127.0.0.1:8000` | `hitokoto-api:8000` | Business listener `0.0.0.0:8000` |
+| Optional node `127.0.0.1:9443` | `hitokoto-api:9443` | Snapshot mTLS sidecar |
 
-Use a supported Docker Compose release. Verify the release on a trusted
+Only attach trusted services to either bridge. Other bridge peers can
+reach its listeners directly, and local host processes can reach published
+ports. Keep Docker direct routing off and firewall private interfaces.
+Use separate ingress for public HTTPS, authenticated browser access,
+Grafana and the private machine gateway. Provision Alertmanager, Sentry,
+OTLP and backup storage separately. The unauthenticated management port
+9108, collector 4318, VM 8428, agents 8429, vmalert 8880, VM read ports
+9081–9083 and PostgreSQL 5432 have no host mappings.
+
+When upgrading from the host-network templates, preserve project names,
+data volumes and existing credentials. Stop the old project with
+`docker compose down` using its original files before changing networks.
+Update database and monitoring URLs, then recreate **all** services sharing
+each namespace. When replacing an anchor later, recreate its sidecars too.
+Never remove the data volumes during a networking change.
+
+Verify the release on a trusted
 machine before use. The GitHub release includes native Linux x64, Linux
 ARM64 and Windows x64 binaries, a configuration example, schema and checksums.
 The Linux binaries come from the Debian trixie runtime. Run
@@ -74,7 +98,8 @@ with read-only package access if the package is private.
 From `deploy/compose/moe`, copy `.env.example` to `.env`. Set
 `ADMIN_ORIGIN` to the exact HTTPS browser origin without a path or trailing
 slash. Set `NODE_CIDR` to the permitted RFC1918 range and configure
-`ALERTMANAGER_URL` for an existing private Alertmanager. Edit
+`ALERTMANAGER_URL` for a private Alertmanager reachable from the bridge.
+A loopback URL there would point to the center container namespace. Edit
 [moe-next.yml](../deploy/compose/moe/moe-next.yml) for additional CIDRs.
 The example retains 90 days of raw samples. Size the disk for your traffic
 and monitor free space before extending retention.
@@ -105,8 +130,10 @@ docker compose --profile postgres up -d --wait postgres
 
 Provision a dedicated application login with ownership of the application
 schema and migration privileges on the `moe` database. Put its connection URI
-in `private/moe/database-url` on one line, using host `127.0.0.1`, port
-5432 and percent-encoded credentials. Keep that file absent for SQLite.
+in `private/moe/database-url` on one line, using DNS name `postgres`,
+port 5432 and percent-encoded credentials. Compose DNS resolves that name
+through the bridge interface owned by `vm-read`. Host loopback and the
+container's own loopback cannot reach this database. Keep that file absent for SQLite.
 The profile starts the database. The URI selects it for Moe. Verify both
 before proceeding. Changing the URI does not migrate existing data.
 Use an isolated, tested database migration plan for a later switch.
@@ -116,12 +143,13 @@ Use an isolated, tested database migration plan for a later switch.
 ```sh
 docker compose config --quiet
 docker compose pull
+docker compose up -d vm-read
 docker compose run --rm --no-deps -T moe-next --check-config
 docker compose up -d
 docker compose ps
 curl -fsS http://127.0.0.1:8080/healthz
 curl -fsS http://127.0.0.1:8080/status/ >/dev/null
-curl -fsS http://127.0.0.1:8428/health
+docker compose exec -T moe-next curl -fsS http://127.0.0.1:8428/health
 ```
 
 The first service startup applies the shared migrations. Confirm a request
@@ -145,16 +173,19 @@ if you want to disable error reporting. Set a stable
 `/internal/write`. Compose maps the ID to `HITOKOTO_API_NAME`, which
 supplies the API's `server_id`. Install `private/node.crt` (leaf first),
 `private/node.key` and `private/gateway-ca.pem`. Check the leaf and record
-its fingerprint for enrollment.
+its fingerprint for enrollment. For remote snapshot probes, install
+`private/probe-ca.pem` and set
+`COMPOSE_FILE=docker-compose.yml:snapshot.yml` in the node's `.env` on Linux
+before the first launch. Keep this setting for all subsequent commands.
 
 ```sh
 openssl x509 -in private/node.crt -noout -dates -ext subjectAltName
 openssl x509 -in private/node.crt -outform DER | openssl dgst -sha256
 docker compose config --quiet
 docker compose pull
-docker compose up -d hitokoto-api
-curl -fsS http://127.0.0.1:9108/metrics | grep '^hitokoto_http_requests_total' | head
-curl -fsS http://127.0.0.1:9108/snapshot | jq '{server_id, pending_import, instance: .sample.instance_id, generation: .sample.generation}'
+docker compose up -d --wait hitokoto-api
+docker compose exec -T hitokoto-api curl -fsS http://127.0.0.1:9108/metrics | grep '^hitokoto_http_requests_total' | head
+docker compose exec -T hitokoto-api curl -fsS http://127.0.0.1:9108/snapshot | jq '{server_id, pending_import, instance: .sample.instance_id, generation: .sample.generation}'
 ```
 
 Preserve the `/data` volume, the sentence bundle configuration and the
@@ -169,25 +200,30 @@ completed import and durable progress.
 
 ### Protect the snapshot route
 
-The management endpoint on 9108 has no authentication. The following Nginx
-server block assumes a dedicated probe CA that issues only the authorized
-Moe client identity. Replace the example address, paths and network ACL.
-Use a separate host proxy for public API traffic to 127.0.0.1:8000.
+The [snapshot overlay](../deploy/compose/node/snapshot.yml) adds a small
+Nginx sidecar beside the API. It authenticates the probe with a dedicated
+CA that issues **only** the approved Moe client identity. Its
+[route policy](../deploy/compose/node/snapshot.conf) exposes only the
+snapshot endpoint. Keep management 9108 inside the namespace. A port
+mapping to 9108 would target the bridge IP and miss the loopback listener.
+
+```sh
+docker compose up -d snapshot
+docker compose exec -T snapshot nginx -t
+```
+
+On the host, route public API traffic separately to `127.0.0.1:8000`.
+Forward private TCP connections on the node's specific private IP to the
+sidecar without terminating TLS. For example, use this server inside
+Nginx's top-level `stream` block. Replace the addresses and enforce the
+same source restriction in the host firewall.
 
 ```nginx
 server {
-    listen 10.24.0.11:9443 ssl;
-    ssl_certificate     /etc/hitokoto/node.crt;
-    ssl_certificate_key /etc/hitokoto/node.key;
-    ssl_client_certificate /etc/hitokoto/probe-ca.pem;
-    ssl_verify_client on;
+    listen 10.24.0.11:9443;
     allow 10.24.0.5;
     deny all;
-    location = /snapshot {
-        limit_except GET { deny all; }
-        proxy_pass http://127.0.0.1:9108/snapshot;
-    }
-    location / { return 404; }
+    proxy_pass 127.0.0.1:9443;
 }
 ```
 
@@ -215,7 +251,7 @@ node directory start the agent and inspect the target.
 
 ```sh
 docker compose up -d vmagent
-curl -fsS http://127.0.0.1:8429/targets
+docker compose exec -T hitokoto-api curl -fsS http://127.0.0.1:8429/targets
 ```
 
 The agent uses mTLS and Prometheus Remote Write 1.0. A gateway that also
@@ -240,7 +276,8 @@ The template sets `HITOKOTO_SENTRY__ENVIRONMENT=production`. Leaving
 empty value disables reporting. To use your own project, inject its
 HTTPS DSN, remove any `HITOKOTO_SENTRY__ENABLED=false` override and check
 that `HITOKOTO_SENTRY__SAMPLE_RATE` is nonzero. Recreate the API with
-`docker compose up -d hitokoto-api` after changing these settings.
+`docker compose up -d --force-recreate` with all active profiles after
+changing these settings on an enrolled node.
 
 Tracing is off by default. To enable it, set
 `HITOKOTO_TELEMETRY__EXPORTER=otlp`, choose a sample rate such as
@@ -250,7 +287,7 @@ in the collector if required. Keep upstream credentials out of API headers.
 
 ```sh
 docker compose --profile tracing config --quiet
-docker compose --profile tracing up -d
+docker compose --profile tracing up -d --force-recreate
 docker compose --profile tracing ps
 ```
 
@@ -289,6 +326,7 @@ before scheduling an hour. The old live sum alone cannot prove the baseline.
 ```sh
 umask 077
 EVIDENCE=/srv/moe-cutover
+docker compose up -d vm-read victoriametrics
 docker compose stop moe-next
 docker compose run --rm --no-deps -T moe-next --freeze \
   < "$EVIDENCE/freeze.json" > "$EVIDENCE/frozen.json"
@@ -358,14 +396,15 @@ location / { return 404; }
   Compare live QPS, header P99, sites and bundle timestamps with the nodes.
 - [ ] The infrastructure agent initially monitors itself and local VM.
   To include **edge queue health**, expose each agent's loopback 8429
-  `/metrics` through a separate private mTLS-only metrics proxy. Add those
+  `/metrics` through a separate private mTLS-only metrics proxy in the
+  node network namespace. Publish its TLS listener on the API service. Add those
   targets to `vmagent-infra.yml` with `scheme: https`, distinct `instance`
   labels and `tls_config` pointing at read-only CA, client certificate and
   key mounts. Use a distinct scrape job with a target label
   `job: vmagent` for remote HTTPS targets. Recreate the infrastructure
   agent and verify each expected instance. Never route infrastructure
   series through Moe's application write endpoint.
-- [ ] Inspect `http://127.0.0.1:8880/api/v1/rules` and verify notification
+- [ ] Run `docker compose exec -T moe-next curl -fsS http://127.0.0.1:8880/api/v1/rules` and verify notification
   delivery to the real Alertmanager receiver with an approved test.
   Tune the [seven alert rules](../deploy/grafana/README.md#enable-alerts).
   Monitor evaluator and database availability from outside this stack.
@@ -408,7 +447,8 @@ node redb volumes, queue volumes, gateway policy and certificate material.
 2. Stage the restored SQLite database in the new Moe volume with ownership
    10001:10001 or point the isolated database URI at the restored PostgreSQL
    cluster. Mount the independently retained receipt and matching identity
-   files. Run the read-only `--inspect-ledger` and `--verify-recovery`
+   files. Start only the network anchor with `docker compose up -d vm-read`
+   for the offline CLI. Run the read-only `--inspect-ledger` and `--verify-recovery`
    commands above. Compare the manifest, generation, all balances and
    watermarks against the last external publication. Reject stale or
    unverifiable restores.

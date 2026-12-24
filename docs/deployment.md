@@ -1,4 +1,4 @@
-# Deploy Moe Next 2.0.0 and Hitokoto API 3.1.0
+# Deploy Moe Next 2.0.1 and Hitokoto API 3.1.0
 
 Use the [center stack](../deploy/compose/moe/) on a dedicated Linux host
 and one [node stack](../deploy/compose/node/) per independent API instance.
@@ -13,7 +13,6 @@ Edge API :8000 ← application ingress          │
    └─ :9108/metrics → vmagent → mTLS gateway ─┴─ /internal/write → VM :8428
       :9108/snapshot ← private TLS :9443 ← Moe collector
       OTLP/HTTP → :4318 → optional collector → trace backend
-Moe → SQLite or PostgreSQL → off-site restore → independent publication receipt
 Moe → SQLite or PostgreSQL → off-site restore → independent publication receipt
 Moe / Grafana / vmalert → victoriametrics:8428 (private center bridge)
 ```
@@ -38,8 +37,12 @@ Inside the center container, `moe-next` binds `0.0.0.0:8080` and `0.0.0.0:8081`
 (explicitly opted in via `internal.allow_non_loopback: true`, which still
 rejects public IP literals) so Docker's loopback port publishing reaches the
 container, and connects to VictoriaMetrics directly at `victoriametrics:8428`.
-Adjust host ports in `.env` and update the corresponding external Nginx upstreams
-and check commands.
+Use `allow_non_loopback: true` with wildcard listeners **only** inside an
+isolated, controlled container bridge whose host bindings remain strictly
+loopback (`127.0.0.1:...`), and point `tsdb.host` only at loopback, private IPs
+or trusted internal DNS names (such as Docker Compose bridge DNS). Adjust host
+ports in `.env` and update the corresponding external Nginx upstreams and check
+commands.
 
 | Host endpoint | Bridge destination | Container listener |
 | --- | --- | --- |
@@ -204,12 +207,23 @@ completed import and durable progress.
 
 Nginx is provided externally rather than inside the node Compose stack.
 On the host, route public API traffic separately to `127.0.0.1:8000`.
-Keep management port `9108` unexposed to public ingress (`hitokoto-api` binds
-`9108` strictly to loopback inside its network namespace; if an external host
-Nginx proxies `/snapshot`, forward only `GET /snapshot` over your approved
-local loopback/namespace bridge and enforce mutual TLS on the node's private
-IPv4 interface with a dedicated probe CA that issues **only** the approved Moe
-client identity):
+`hitokoto-api` binds management port `9108` strictly to loopback (`127.0.0.1:9108`)
+inside its isolated container network namespace, so a host Nginx process
+**cannot** reach container-internal `127.0.0.1:9108` directly.
+
+To expose `GET /snapshot` to Moe's collector over mutual TLS:
+1. Keep management port `9108` unexposed to public ingress.
+2. Bridge only `GET /snapshot` from the node container's network namespace to a
+   local loopback upstream (or run your external Nginx instance in a namespace
+   with approved loopback access to the API container). Verify the local
+   upstream first before enabling external access:
+   ```sh
+   curl -fsS http://127.0.0.1:<SNAPSHOT_LOCAL_UPSTREAM_PORT>/snapshot | jq '.sample.instance_id'
+   ```
+3. Terminate mTLS on the node's private IPv4 interface in your external Nginx
+   with a dedicated probe CA that issues **only** the approved Moe client
+   identity, allowing only `GET /snapshot` and restricting source IPs in both
+   Nginx and the host firewall:
 
 ```nginx
 server {
@@ -217,21 +231,20 @@ server {
     allow 10.24.0.5;
     deny all;
 
-    ssl_certificate     /etc/nginx/certs/node.crt;
-    ssl_certificate_key /etc/nginx/certs/node.key;
+    ssl_certificate        /etc/nginx/certs/node.crt;
+    ssl_certificate_key    /etc/nginx/certs/node.key;
     ssl_client_certificate /etc/nginx/certs/probe-ca.pem;
-    ssl_verify_client   on;
+    ssl_verify_client      on;
 
     location = /snapshot {
         limit_except GET { deny all; }
-        proxy_pass http://127.0.0.1:9108/snapshot;
+        # Replace with your verified local loopback forwarder/upstream for container 127.0.0.1:9108.
+        proxy_pass http://127.0.0.1:<SNAPSHOT_LOCAL_UPSTREAM_PORT>/snapshot;
     }
     location / { return 404; }
 }
 ```
 
-Replace the addresses, certificate paths and upstream address as required by
-your host setup, and enforce the same source restriction in the host firewall.
 From the center, verify the private IP SAN, CA chain and client authentication.
 A request without the client certificate must fail.
 

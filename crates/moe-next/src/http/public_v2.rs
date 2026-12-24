@@ -1,6 +1,6 @@
 use super::{Reply, TypedResponse, error::Failure};
 use crate::{
-    ledger::{Grain, Query, Response, View, model::Scope},
+    ledger::{Query, Response, View},
     registry::{Error, now},
 };
 use axum::{
@@ -15,12 +15,7 @@ use std::sync::Arc;
     path = "/v2/statistic",
     operation_id = "getV2Statistic",
     tag = "public",
-    params(
-        ("site" = Option<Scope>, Query, description = "Target site scope (defaults to all)"),
-        ("from" = Option<i64>, Query, description = "Inclusive start Unix timestamp in whole UTC hours (must pair with to)"),
-        ("to" = Option<i64>, Query, description = "Exclusive end Unix timestamp in whole UTC hours (at most 12 calendar months)"),
-        ("grain" = Option<Grain>, Query, description = "Aggregation bucket grain (hour, day, or month in Asia/Taipei; at most 744 points)")
-    ),
+    params(Query),
     responses(
         (status = 200, description = "Backup-confirmed permanent total and optional trend buckets", body = Response),
         (status = 400, description = "Invalid query parameters", body = Failure),

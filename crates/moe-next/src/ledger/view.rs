@@ -11,7 +11,7 @@ use chrono::{DateTime, Datelike, Months, TimeZone};
 use chrono_tz::Asia::Taipei;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 
 use tokio::{
     sync::{Mutex, Semaphore},
@@ -28,13 +28,18 @@ pub(crate) enum Grain {
     Day,
     Month,
 }
-#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Default, Deserialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Default, Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub struct Query {
+    /// Target site scope (defaults to all)
     #[serde(default)]
     site: Scope,
+    /// Inclusive start Unix timestamp in whole UTC hours (must pair with to)
     from: Option<i64>,
+    /// Exclusive end Unix timestamp in whole UTC hours (at most 12 calendar months)
     to: Option<i64>,
+    /// Aggregation bucket grain (hour, day, or month in Asia/Taipei; at most 744 points)
     #[serde(default)]
     grain: Grain,
 }

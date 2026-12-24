@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
     AlertCircle,
+    KeyRound,
     Plus,
     Radio,
     RefreshCw,
@@ -13,6 +14,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { DiscoveryPreviewCard } from "@/components/discovery-preview-card";
 import { LedgerInspectionCard } from "@/components/ledger-inspection-card";
+import { NodeCertificateIssueDialog } from "@/components/node-certificate-issue-dialog";
 import {
     NodeMutationDialog,
     type Selection,
@@ -38,6 +40,11 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
     Action,
     gapsQueryOptions,
     nodesQueryOptions,
@@ -47,6 +54,7 @@ import {
     Status,
     targetsQueryOptions,
     watermarksQueryOptions,
+    type NodeRow,
 } from "@/lib/api";
 import { formatClockTime, STATUS_LABELS } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -58,6 +66,7 @@ function Dashboard() {
     const [query, setQuery] = useState("");
     const [edge, setEdge] = useState("");
     const [selection, setSelection] = useState<Selection>();
+    const [issueTarget, setIssueTarget] = useState<NodeRow>();
 
     const sessionQuery = useQuery(sessionQueryOptions());
     const nodesQuery = useQuery(nodesQueryOptions());
@@ -84,6 +93,7 @@ function Dashboard() {
               ? "刷新失败，当前显示旧数据"
               : "";
     const canWrite = user?.role === Role.Admin && !hasInventoryError;
+    const canIssueCert = canWrite && user?.ca_issuer_enabled === true;
     const lastUpdated = formatClockTime(
         Math.max(
             sessionQuery.dataUpdatedAt,
@@ -148,6 +158,23 @@ function Dashboard() {
                     </div>
 
                     <div className="ml-auto flex items-center gap-2">
+                        {user?.ca_issuer_enabled && (
+                            <Tooltip>
+                                <TooltipTrigger asChild>
+                                    <Badge
+                                        variant="outline"
+                                        className="hidden gap-1 border-[var(--status-active-fg)]/30 bg-[var(--status-active-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-active-fg)] md:inline-flex"
+                                    >
+                                        <KeyRound className="size-3" />
+                                        内置 CA 已启用
+                                    </Badge>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                    已配置中间 CA，管理员可为待审批 / 运行中 /
+                                    摘流中节点一键签发或轮换 mTLS 证书
+                                </TooltipContent>
+                            </Tooltip>
+                        )}
                         {user && (
                             <div className="flex items-center gap-2 rounded-lg border bg-muted/40 px-2.5 py-1 text-xs">
                                 <ShieldCheck className="size-3.5 text-primary" />
@@ -334,12 +361,14 @@ function Dashboard() {
                                             <NodeRowItem
                                                 node={node}
                                                 canWrite={canWrite}
+                                                canIssueCert={canIssueCert}
                                                 onAction={(target, action) =>
                                                     setSelection({
                                                         node: target,
                                                         action,
                                                     })
                                                 }
+                                                onIssueCert={setIssueTarget}
                                             />
                                         </motion.div>
                                     ))}
@@ -392,8 +421,17 @@ function Dashboard() {
             {selection && user && (
                 <NodeMutationDialog
                     selection={selection}
+                    caIssuerEnabled={user.ca_issuer_enabled}
                     csrf={user.csrf_token}
                     onClose={() => setSelection(undefined)}
+                />
+            )}
+
+            {issueTarget && user && canIssueCert && (
+                <NodeCertificateIssueDialog
+                    node={issueTarget}
+                    csrf={user.csrf_token}
+                    onClose={() => setIssueTarget(undefined)}
                 />
             )}
         </div>

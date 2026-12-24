@@ -80,7 +80,7 @@ pub struct Settings {
     #[serde(default)]
     pub tsdb: crate::tsdb::Settings,
     pub public: Listener,
-    pub internal: Listener,
+    pub internal: InternalListener,
     #[schemars(with = "String", regex(pattern = "^(sqlite|postgres|postgresql)://.+"))]
     pub database: DatabaseUrl,
     pub security: Security,
@@ -90,6 +90,14 @@ pub struct Settings {
 pub struct Listener {
     pub host: IpAddr,
     pub port: NonZeroU16,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InternalListener {
+    pub host: IpAddr,
+    pub port: NonZeroU16,
+    #[serde(default)]
+    pub allow_non_loopback: bool,
 }
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +112,18 @@ pub struct Security {
     pub probe_ca: Option<PathBuf>,
     #[schemars(with = "Option<String>")]
     pub central_fingerprint: Option<Fingerprint>,
+}
+fn allowed_internal_host(host: IpAddr, allow_non_loopback: bool) -> bool {
+    if host.is_loopback() {
+        return true;
+    }
+    if !allow_non_loopback {
+        return false;
+    }
+    match host {
+        IpAddr::V4(v4) => v4.is_unspecified() || v4.is_private(),
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_unique_local(),
+    }
 }
 pub fn load() -> Result<Settings> {
     let env = std::env::vars_os()
@@ -126,11 +146,52 @@ pub fn load() -> Result<Settings> {
         .build()
         .and_then(Config::try_deserialize)
         .map_err(|_| Error::Invalid)?;
-    if !settings.internal.host.is_loopback() {
+    if !allowed_internal_host(settings.internal.host, settings.internal.allow_non_loopback) {
         return Err(Error::Invalid);
     }
     Ok(settings)
 }
 pub fn schema() -> Result<String> {
     serde_json::to_string_pretty(&schemars::schema_for!(Settings)).map_err(|_| Error::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allowed_internal_host;
+    use std::net::IpAddr;
+
+    #[test]
+    fn internal_listener_requires_opt_in_for_non_loopback_and_rejects_public_ips() {
+        for addr in ["127.0.0.1", "::1"] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(allowed_internal_host(ip, false));
+            assert!(allowed_internal_host(ip, true));
+        }
+        for addr in [
+            "0.0.0.0",
+            "::",
+            "10.24.0.5",
+            "172.18.0.2",
+            "192.168.1.10",
+            "fd00::1",
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(
+                !allowed_internal_host(ip, false),
+                "{addr} must fail closed by default"
+            );
+            assert!(
+                allowed_internal_host(ip, true),
+                "{addr} should be allowed with opt-in"
+            );
+        }
+        for addr in ["8.8.8.8", "1.1.1.1", "2001:4860:4860::8888"] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(!allowed_internal_host(ip, false));
+            assert!(
+                !allowed_internal_host(ip, true),
+                "{addr} public IP must stay rejected"
+            );
+        }
+    }
 }

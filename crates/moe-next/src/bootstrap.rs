@@ -1,10 +1,11 @@
 use crate::{
     collector,
-    config::{Listener, Secret, Settings},
+    config::{Secret, Settings},
     http, logging,
     registry::{self, Error, Probe, Result},
     storage,
 };
+use std::{net::IpAddr, num::NonZeroU16};
 use tokio::{
     net::TcpListener,
     task::JoinSet,
@@ -12,8 +13,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-async fn bind(l: Listener) -> Result<TcpListener> {
-    TcpListener::bind((l.host, l.port.get()))
+async fn bind(host: IpAddr, port: NonZeroU16) -> Result<TcpListener> {
+    TcpListener::bind((host, port.get()))
         .await
         .map_err(|_| Error::Unavailable)
 }
@@ -34,8 +35,8 @@ pub async fn run(s: Settings, probe: Probe) -> Result<()> {
         s.security.origin,
         s.security.central_fingerprint,
     )?;
-    let public = bind(s.public).await?;
-    let internal = bind(s.internal).await?;
+    let public = bind(s.public.host, s.public.port).await?;
+    let internal = bind(s.internal.host, s.internal.port).await?;
     let (read, write) = storage::open(&s.database).await?;
     let mut allowed = s.security.additional_cidrs;
     allowed.push(s.security.allowed_cidr);

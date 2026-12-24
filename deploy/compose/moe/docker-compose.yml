@@ -1,13 +1,16 @@
 name: moe
 
-# vm-read owns the bridge interface and forwards host traffic to private listeners.
+# All center services share an isolated bridge. External Nginx handles ingress, TLS and route policies.
 services:
   moe-next:
     image: ghcr.io/hitokoto-osc/moe:2.0.0
-    network_mode: "service:vm-read"
+    networks: [center]
+    ports:
+      - "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080"
+      - "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081"
     restart: unless-stopped
     stop_grace_period: 60s
-    depends_on: [victoriametrics, vm-read]
+    depends_on: [victoriametrics]
     environment:
       MOE_NEXT_SECURITY__ORIGIN: ${ADMIN_ORIGIN:?Configure the HTTPS admin origin}
       MOE_NEXT_SECURITY__ALLOWED_CIDR: ${NODE_CIDR:?Set the private IPv4 network}
@@ -21,65 +24,57 @@ services:
 
   victoriametrics:
     image: victoriametrics/victoria-metrics:v1.122.0
-    network_mode: "service:vm-read"
+    networks: [center]
     restart: unless-stopped
     volumes:
       - vm-data:/storage
     command:
-      - -httpListenAddr=127.0.0.1:8428
+      - -httpListenAddr=:8428
       - -storageDataPath=/storage
       - -retentionPeriod=${VM_RETENTION:-90d}
 
-  vm-read:
-    image: nginx:1.30-alpine
-    networks: [center]
-    ports:
-      - "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:18080"
-      - "127.0.0.1:${MOE_CONTROL_PORT:-8081}:18081"
-      - "127.0.0.1:${GRAFANA_PORT:-3000}:13000"
-    restart: unless-stopped
-    volumes:
-      - ./vm-read.conf:/etc/nginx/nginx.conf:ro
-
   vmagent-infra:
     image: victoriametrics/vmagent:v1.122.0
-    network_mode: "service:vm-read"
+    networks: [center]
     restart: unless-stopped
+    depends_on: [victoriametrics]
     volumes:
       - ./vmagent-infra.yml:/etc/vmagent/scrape.yml:ro
       - infra-queue:/queue
     command:
       - -httpListenAddr=127.0.0.1:8429
       - -promscrape.config=/etc/vmagent/scrape.yml
-      - -remoteWrite.url=http://127.0.0.1:8428/api/v1/write
+      - -remoteWrite.url=http://victoriametrics:8428/api/v1/write
       - -remoteWrite.tmpDataPath=/queue
       - -remoteWrite.maxDiskUsagePerURL=1GiB
 
   vmalert:
     image: victoriametrics/vmalert:v1.122.0
-    network_mode: "service:vm-read"
+    networks: [center]
     restart: unless-stopped
-    depends_on: [vm-read]
+    depends_on: [victoriametrics]
     volumes:
       - ../../vmalert/rules.yml:/etc/vmalert/rules.yml:ro
     command:
       - -httpListenAddr=127.0.0.1:8880
       - -rule=/etc/vmalert/rules.yml
-      - -datasource.url=http://127.0.0.1:9083
+      - -datasource.url=http://victoriametrics:8428
       - -notifier.url=${ALERTMANAGER_URL:?Configure Alertmanager}
 
   grafana:
     image: grafana/grafana:13.4.1
-    network_mode: "service:vm-read"
+    networks: [center]
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     restart: unless-stopped
-    depends_on: [vm-read]
+    depends_on: [victoriametrics]
     environment:
-      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_ADDR: 0.0.0.0
       GF_SERVER_HTTP_PORT: "3000"
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/grafana/admin-password
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
-      VM_READ_URL: http://127.0.0.1:9082
+      VM_READ_URL: http://victoriametrics:8428
     volumes:
       - grafana-data:/var/lib/grafana
       - ./private/grafana:/run/grafana:ro

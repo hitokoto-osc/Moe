@@ -8,7 +8,7 @@
       "pattern": "^(sqlite|postgres|postgresql)://.+"
     },
     "internal": {
-      "$ref": "#/$defs/Listener"
+      "$ref": "#/$defs/InternalListener"
     },
     "public": {
       "$ref": "#/$defs/Listener"
@@ -20,6 +20,7 @@
       "$ref": "#/$defs/Settings",
       "default": {
         "backend": "victoria_metrics",
+        "host": "127.0.0.1",
         "read_port": 9081,
         "receipt": null,
         "write_port": 8428
@@ -39,6 +40,30 @@
       "enum": [
         "victoria_metrics",
         "greptime_db"
+      ]
+    },
+    "InternalListener": {
+      "type": "object",
+      "properties": {
+        "allow_non_loopback": {
+          "type": "boolean",
+          "default": false
+        },
+        "host": {
+          "type": "string",
+          "format": "ip"
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "port"
       ]
     },
     "Listener": {
@@ -102,6 +127,10 @@
         "backend": {
           "$ref": "#/$defs/Backend",
           "default": "victoria_metrics"
+        },
+        "host": {
+          "type": "string",
+          "default": "127.0.0.1"
         },
         "read_port": {
           "type": "integer",

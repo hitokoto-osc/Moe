@@ -29,7 +29,7 @@ impl Gateway {
         Ok(Self {
             client: client()?,
             backend: cfg.backend,
-            endpoint: format!("http://127.0.0.1:{}/api/v1/export", cfg.read_port),
+            endpoint: cfg.host.endpoint(cfg.read_port, "/api/v1/export"),
         })
     }
 }

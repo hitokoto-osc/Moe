@@ -1,14 +1,16 @@
 public:
-  host: 127.0.0.1
+  host: 0.0.0.0
   port: 8080
 internal:
-  host: 127.0.0.1
+  host: 0.0.0.0
   port: 8081
+  allow_non_loopback: true
 database: sqlite://moe.db
 tsdb:
   backend: victoria_metrics
+  host: victoriametrics
   write_port: 8428
-  read_port: 9081
+  read_port: 8428
   receipt: /run/publication/confirmed.json
 security:
   origin: https://control.example.invalid

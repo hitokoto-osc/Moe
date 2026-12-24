@@ -14,48 +14,54 @@ Edge API :8000 ← application ingress          │
       :9108/snapshot ← private TLS :9443 ← Moe collector
       OTLP/HTTP → :4318 → optional collector → trace backend
 Moe → SQLite or PostgreSQL → off-site restore → independent publication receipt
-Moe → :9081 → raw VM export    Grafana / vmalert → :9082 / :9083 → VM queries
+Moe → SQLite or PostgreSQL → off-site restore → independent publication receipt
+Moe / Grafana / vmalert → victoriametrics:8428 (private center bridge)
 ```
 
 ## 1. Establish the boundaries
 
-Each project has its own [Compose bridge](https://docs.docker.com/compose/how-tos/networking/).
-The API owns the node network namespace. Its sidecars join it with
-`network_mode: "service:hitokoto-api"`. At the center, Nginx (`vm-read`)
-owns the namespace shared by Moe, VictoriaMetrics, vmagent, vmalert and
-Grafana. PostgreSQL has its own address on the center bridge. The stacks
-can coexist on one host because each has its own loopback interface.
+Each project has its own [Compose bridge](https://docs.docker.com/compose/how-tos/networking/)
+with **no `network_mode: host`** and **no Nginx containers inside Compose**.
+External Nginx instances handle public HTTPS ingress, authenticated browser/machine
+gateways, mTLS termination and route allowlists.
 
-[Published ports](https://docs.docker.com/engine/network/port-publishing/)
-forward to the container's bridge IP. Nginx accepts TCP there on distinct
-ports and relays the original bytes to the loopback-only applications.
-Moe still enforces loopback for its control listener. The host bindings
-below default to IPv4 loopback. Adjust host ports in `.env` and update
-the corresponding host proxy and check commands.
+On an edge node, `hitokoto-api` owns the `edge` bridge namespace and publishes
+only `127.0.0.1:${API_PORT:-8000}:8000`; `vmagent` and the optional
+`otel-collector` share its loopback via `network_mode: "service:hitokoto-api"`.
+At the center, `moe-next`, `victoriametrics`, `vmagent-infra`, `vmalert`,
+`grafana` and optional `postgres` run directly on the isolated `center` bridge.
+Only the three ports needed by external Nginx are published to host IPv4
+loopback; `victoriametrics:8428`, `vmagent-infra:8429`, `vmalert:8880` and
+`postgres:5432` have no host port mappings.
 
-| Host endpoint | Bridge destination | Inside the shared namespace |
+Inside the center container, `moe-next` binds `0.0.0.0:8080` and `0.0.0.0:8081`
+(explicitly opted in via `internal.allow_non_loopback: true`, which still
+rejects public IP literals) so Docker's loopback port publishing reaches the
+container, and connects to VictoriaMetrics directly at `victoriametrics:8428`.
+Adjust host ports in `.env` and update the corresponding external Nginx upstreams
+and check commands.
+
+| Host endpoint | Bridge destination | Container listener |
 | --- | --- | --- |
-| Center `127.0.0.1:8080` | `vm-read:18080` | Moe public `127.0.0.1:8080` |
-| Center `127.0.0.1:8081` | `vm-read:18081` | Moe control `127.0.0.1:8081` |
-| Center `127.0.0.1:3000` | `vm-read:13000` | Grafana `127.0.0.1:3000` |
+| Center `127.0.0.1:8080` | `moe-next:8080` | Moe public `0.0.0.0:8080` |
+| Center `127.0.0.1:8081` | `moe-next:8081` | Moe control `0.0.0.0:8081` |
+| Center `127.0.0.1:3000` | `grafana:3000` | Grafana `0.0.0.0:3000` |
 | Node `127.0.0.1:8000` | `hitokoto-api:8000` | Business listener `0.0.0.0:8000` |
-| Optional node `127.0.0.1:9443` | `hitokoto-api:9443` | Snapshot mTLS sidecar |
 
 Only attach trusted services to either bridge. Other bridge peers can
 reach its listeners directly, and local host processes can reach published
 ports. Keep Docker direct routing off and firewall private interfaces.
-Use separate ingress for public HTTPS, authenticated browser access,
-Grafana and the private machine gateway. Provision Alertmanager, Sentry,
-OTLP and backup storage separately. The unauthenticated management port
-9108, collector 4318, VM 8428, agents 8429, vmalert 8880, VM read ports
-9081–9083 and PostgreSQL 5432 have no host mappings.
+Use separate external Nginx virtual hosts for public HTTPS, authenticated
+browser access, Grafana and the private machine gateway. Provision Alertmanager,
+Sentry, OTLP and backup storage separately. The unauthenticated management port
+9108, collector 4318, VM 8428, agents 8429, vmalert 8880 and PostgreSQL 5432
+have no host mappings.
 
-When upgrading from the host-network templates, preserve project names,
-data volumes and existing credentials. Stop the old project with
-`docker compose down` using its original files before changing networks.
-Update database and monitoring URLs, then recreate **all** services sharing
-each namespace. When replacing an anchor later, recreate its sidecars too.
-Never remove the data volumes during a networking change.
+When upgrading from earlier host-network or embedded-Nginx templates, preserve
+project names, data volumes and existing credentials. Stop the old project with
+`docker compose down` using its original files before changing networks, then
+recreate the stack with the updated files. Never remove the data volumes during
+a networking change.
 
 Verify the release on a trusted
 machine before use. The GitHub release includes native Linux x64, Linux
@@ -131,9 +137,9 @@ docker compose --profile postgres up -d --wait postgres
 Provision a dedicated application login with ownership of the application
 schema and migration privileges on the `moe` database. Put its connection URI
 in `private/moe/database-url` on one line, using DNS name `postgres`,
-port 5432 and percent-encoded credentials. Compose DNS resolves that name
-through the bridge interface owned by `vm-read`. Host loopback and the
-container's own loopback cannot reach this database. Keep that file absent for SQLite.
+port 5432 and percent-encoded credentials. Compose DNS resolves `postgres`
+directly on the `center` bridge. Host loopback and the container's own
+loopback cannot reach this database. Keep that file absent for SQLite.
 The profile starts the database. The URI selects it for Moe. Verify both
 before proceeding. Changing the URI does not migrate existing data.
 Use an isolated, tested database migration plan for a later switch.
@@ -143,13 +149,12 @@ Use an isolated, tested database migration plan for a later switch.
 ```sh
 docker compose config --quiet
 docker compose pull
-docker compose up -d vm-read
 docker compose run --rm --no-deps -T moe-next --check-config
 docker compose up -d
 docker compose ps
 curl -fsS http://127.0.0.1:8080/healthz
 curl -fsS http://127.0.0.1:8080/status/ >/dev/null
-docker compose exec -T moe-next curl -fsS http://127.0.0.1:8428/health
+docker compose exec -T moe-next curl -fsS http://victoriametrics:8428/health
 ```
 
 The first service startup applies the shared migrations. Confirm a request
@@ -173,10 +178,7 @@ if you want to disable error reporting. Set a stable
 `/internal/write`. Compose maps the ID to `HITOKOTO_API_NAME`, which
 supplies the API's `server_id`. Install `private/node.crt` (leaf first),
 `private/node.key` and `private/gateway-ca.pem`. Check the leaf and record
-its fingerprint for enrollment. For remote snapshot probes, install
-`private/probe-ca.pem` and set
-`COMPOSE_FILE=docker-compose.yml:snapshot.yml` in the node's `.env` on Linux
-before the first launch. Keep this setting for all subsequent commands.
+its fingerprint for enrollment.
 
 ```sh
 openssl x509 -in private/node.crt -noout -dates -ext subjectAltName
@@ -198,35 +200,38 @@ configuration so the six public sites and the accounting bucket `other`
 remain consistent. Wait for bundle readiness, a non-null lifetime sample,
 completed import and durable progress.
 
-### Protect the snapshot route
+### Protect the snapshot route with external Nginx
 
-The [snapshot overlay](../deploy/compose/node/snapshot.yml) adds a small
-Nginx sidecar beside the API. It authenticates the probe with a dedicated
-CA that issues **only** the approved Moe client identity. Its
-[route policy](../deploy/compose/node/snapshot.conf) exposes only the
-snapshot endpoint. Keep management 9108 inside the namespace. A port
-mapping to 9108 would target the bridge IP and miss the loopback listener.
-
-```sh
-docker compose up -d snapshot
-docker compose exec -T snapshot nginx -t
-```
-
+Nginx is provided externally rather than inside the node Compose stack.
 On the host, route public API traffic separately to `127.0.0.1:8000`.
-Forward private TCP connections on the node's specific private IP to the
-sidecar without terminating TLS. For example, use this server inside
-Nginx's top-level `stream` block. Replace the addresses and enforce the
-same source restriction in the host firewall.
+Keep management port `9108` unexposed to public ingress (`hitokoto-api` binds
+`9108` strictly to loopback inside its network namespace; if an external host
+Nginx proxies `/snapshot`, forward only `GET /snapshot` over your approved
+local loopback/namespace bridge and enforce mutual TLS on the node's private
+IPv4 interface with a dedicated probe CA that issues **only** the approved Moe
+client identity):
 
 ```nginx
 server {
-    listen 10.24.0.11:9443;
+    listen 10.24.0.11:9443 ssl;
     allow 10.24.0.5;
     deny all;
-    proxy_pass 127.0.0.1:9443;
+
+    ssl_certificate     /etc/nginx/certs/node.crt;
+    ssl_certificate_key /etc/nginx/certs/node.key;
+    ssl_client_certificate /etc/nginx/certs/probe-ca.pem;
+    ssl_verify_client   on;
+
+    location = /snapshot {
+        limit_except GET { deny all; }
+        proxy_pass http://127.0.0.1:9108/snapshot;
+    }
+    location / { return 404; }
 }
 ```
 
+Replace the addresses, certificate paths and upstream address as required by
+your host setup, and enforce the same source restriction in the host firewall.
 From the center, verify the private IP SAN, CA chain and client authentication.
 A request without the client certificate must fail.
 
@@ -320,13 +325,13 @@ before scheduling an hour. The old live sum alone cannot prove the baseline.
    history once per excess copy. Never reuse the example digest. Record the
    independently computed expected totals and the cutover roster.
 4. Stop the single daemon writer during offline mutations. Keep VictoriaMetrics
-   and its read proxy running. Confirm that the private gateway returns a
-   retryable failure during this interval and that agents have queue space.
+   running. Confirm that the private gateway returns a retryable failure during
+   this interval and that agents have queue space.
 
 ```sh
 umask 077
 EVIDENCE=/srv/moe-cutover
-docker compose up -d vm-read victoriametrics
+docker compose up -d victoriametrics
 docker compose stop moe-next
 docker compose run --rm --no-deps -T moe-next --freeze \
   < "$EVIDENCE/freeze.json" > "$EVIDENCE/frozen.json"
@@ -385,26 +390,27 @@ location / { return 404; }
   `/admin/ui/` and `/internal/write` are unreachable through public ingress.
   Check a published v2 trend using paired Unix hour boundaries, at most
   744 points and no more than 12 calendar months. Review coverage gaps.
-- [ ] Restrict VM 8428 to trusted workloads. The supplied Nginx proxy
-  separates raw export on 9081 from Grafana and vmalert query ports on
-  9082 and 9083. These are local route and concurrency limits. Enforce
-  per-process access with host policy or a dedicated authenticated proxy
-  if other workloads share the machine.
-- [ ] Open Grafana through a private gateway to 3000. Confirm both dashboards
+- [ ] Restrict VictoriaMetrics `:8428` strictly to the private `center` bridge
+  (no host port mapping). `moe-next`, `grafana`, `vmalert` and `vmagent-infra`
+  connect directly to `http://victoriametrics:8428` over Compose DNS. If an
+  external reader ever needs access, place it behind an external Nginx proxy
+  with route allowlists (`/api/v1/export` vs PromQL read endpoints) and
+  concurrency limits.
+- [ ] Open Grafana through your external authenticated Nginx gateway to
+  `127.0.0.1:3000`. Confirm both dashboards
   in **Moe Next** and check `up{job=~"vmagent|victoriametrics"}` and
   `count by (node_id) (process_start_time_seconds{job="hitokoto"})`.
   Compare live QPS, header P99, sites and bundle timestamps with the nodes.
 - [ ] The infrastructure agent initially monitors itself and local VM.
   To include **edge queue health**, expose each agent's loopback 8429
-  `/metrics` through a separate private mTLS-only metrics proxy in the
-  node network namespace. Publish its TLS listener on the API service. Add those
+  `/metrics` through your external private mTLS-only proxy and add those
   targets to `vmagent-infra.yml` with `scheme: https`, distinct `instance`
   labels and `tls_config` pointing at read-only CA, client certificate and
   key mounts. Use a distinct scrape job with a target label
   `job: vmagent` for remote HTTPS targets. Recreate the infrastructure
   agent and verify each expected instance. Never route infrastructure
   series through Moe's application write endpoint.
-- [ ] Run `docker compose exec -T moe-next curl -fsS http://127.0.0.1:8880/api/v1/rules` and verify notification
+- [ ] Verify alert rules in `vmalert` (`docker compose logs vmalert`) and confirm notification
   delivery to the real Alertmanager receiver with an approved test.
   Tune the [seven alert rules](../deploy/grafana/README.md#enable-alerts).
   Monitor evaluator and database availability from outside this stack.
@@ -447,9 +453,8 @@ node redb volumes, queue volumes, gateway policy and certificate material.
 2. Stage the restored SQLite database in the new Moe volume with ownership
    10001:10001 or point the isolated database URI at the restored PostgreSQL
    cluster. Mount the independently retained receipt and matching identity
-   files. Start only the network anchor with `docker compose up -d vm-read`
-   for the offline CLI. Run the read-only `--inspect-ledger` and `--verify-recovery`
-   commands above. Compare the manifest, generation, all balances and
+   files. Run the read-only `--inspect-ledger` and `--verify-recovery`
+   commands above with `docker compose run --rm --no-deps -T moe-next`. Compare the manifest, generation, all balances and
    watermarks against the last external publication. Reject stale or
    unverifiable restores.
 3. Restore VM and confirm the export query window, deduplicate shared

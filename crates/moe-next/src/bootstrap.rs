@@ -1,4 +1,5 @@
 use crate::{
+    collector,
     config::{Listener, Secret, Settings},
     http, logging,
     registry::{self, Error, Probe, Result},
@@ -36,11 +37,15 @@ pub async fn run(s: Settings, probe: Probe) -> Result<()> {
     let public = bind(s.public).await?;
     let internal = bind(s.internal).await?;
     let (read, write) = storage::open(&s.database).await?;
-    let (registry, mut writer) = registry::writer(read, write, s.security.allowed_cidr, probe);
+    let mut allowed = s.security.additional_cidrs;
+    allowed.push(s.security.allowed_cidr);
+    let (registry, mut writer) = registry::writer(read, write, allowed, probe.clone());
     let cancel = CancellationToken::new();
     let mut tasks = JoinSet::new();
+    let (collector, view) = collector::new(registry.clone(), probe);
+    tasks.spawn(collector.run(cancel.clone()));
     for (listener, router) in [
-        (public, http::public()),
+        (public, http::public(view)),
         (internal, http::control(registry, gateway)),
     ] {
         let token = cancel.clone();

@@ -9,6 +9,7 @@ pub struct Model {
     pub version: Option<String>,
     pub last_ok: Option<i64>,
     pub down_since: Option<i64>,
+    pub last_error: Option<crate::PollError>,
     pub as_of: Option<i64>,
     pub payload: Option<String>,
     pub durable_at: Option<i64>,

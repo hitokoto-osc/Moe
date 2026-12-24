@@ -8,6 +8,7 @@ database: sqlite://moe.db
 security:
   origin: https://control.example.invalid
   allowed_cidr: 10.24.0.0/16
+  additional_cidrs: []
   # Configure the CA path and optional collector leaf digest before use.
   # probe_ca: /run/identity/ca.pem
   # central_fingerprint: <SHA-256 of DER leaf>

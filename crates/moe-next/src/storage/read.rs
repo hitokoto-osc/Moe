@@ -58,7 +58,11 @@ pub(super) fn decode(row: nodes::Model, health: Option<status::Model>) -> Result
             .ok()
             .and_then(std::num::NonZeroU16::new)
             .ok_or(Error::Unavailable)?,
-        public: row.public == 1,
+        public: match row.public {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::Unavailable),
+        },
         state: row.state,
         valid_from: row.valid_from,
         active_at: row.active_at,
@@ -67,6 +71,8 @@ pub(super) fn decode(row: nodes::Model, health: Option<status::Model>) -> Result
         heartbeat_at: health.and_then(|s| s.heartbeat_at),
         version: health.and_then(|s| s.version.clone()),
         last_ok: health.and_then(|s| s.last_ok),
+        down_since: health.and_then(|s| s.down_since),
+        last_error: health.and_then(|s| s.last_error),
         durable_at: health.and_then(|s| s.durable_at),
         offline: false,
     };

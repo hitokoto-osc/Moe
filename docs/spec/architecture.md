@@ -4,7 +4,7 @@
 
 | Listener | Surface | Ownership |
 | --- | --- | --- |
-| 127.0.0.1:8080 | `/healthz`, `/`, `/v1/ping` and `/v1/statistic` | No write handle. Phase A exposes health and explicit unavailable placeholders. Phase B owns v1. |
+| 127.0.0.1:8080 | `/healthz`, `/`, `/v1/ping` and `/v1/statistic` | Health and the [public compatibility API](v1-compatibility.md). The router receives only a read-only view. |
 | same public listener | `/v2/statistic` | Reserved for phase C, unavailable until a verified publication exists. |
 | 127.0.0.1:8081 | `/internal/registry/*` and `/internal/sd/targets` | Private verified machine identities. Future `/internal/write` and `/metrics` require independent authorization. |
 | same loopback control listener | `/admin/api/v1/*` and `/admin/ui` | Private browser gateway, separate viewer and admin roles. No counter editor. |
@@ -30,8 +30,8 @@ The Rust build script embeds `webui/dist/client/_shell.html` and its hashed asse
 
 The same-origin client validates responses with Zod. It loads session, inventory, watermark and gap views from `/admin/api/v1` every 30 seconds. Previews use the same discovery filter as the selected collector. Each dialog keeps the revision it opened with and sends its reason, CSRF header and a stable key for retries of the same request. On 412 refresh and review before resubmitting. The [protocol](service-discovery-protocol.md) defines privileges, grant provisioning and endpoint schemas.
 
-## Subsequent contracts
+## Collection and settlement
 
-Phase B polls private HTTPS `:9443/snapshot` every 6 s with bounded concurrency and archives UTC anchors immediately. Publish an immutable, node-ID ordered view of public nodes. Keep children and child_status aligned, merge all six allowed hosts from the first sample, compare semver, clear recovered failures and stamp merge completion in milliseconds. Preserve legacy CORS, the 30 minute cache, HTTP 200 code -1 on miss and code 200 with zeroes and empty lists for a completed all-down round.
+Phase B polls private HTTPS `:9443/snapshot` every 6 s with bounded concurrency and archives UTC anchors immediately. Publish an immutable, node-ID ordered view of public nodes. Keep children and child_status aligned, merge all six allowed hosts from the first sample, compare semver, clear recovered failures and stamp merge completion in milliseconds. Preserve legacy CORS, the 30 minute cache, HTTP 200 code -1 on miss and code 200 with the [recorded nulls and zero values](v1-compatibility.md) for a completed all-down round.
 
 Phase C verifies remote-write labels against registry identities. Read 30 days of raw counters via VictoriaMetrics export or GreptimeDB SQL. Serve summary or at most 744 points over 12 months for all, other or six known sites. UTC hours and Asia/Taipei days and months are half-open. Decimal strings carry totals. Cache normalized reads by generation for 60 s, coalesce misses and reject arbitrary expressions. Return 400 for invalid ranges, 429 for excess load and 503 until published. Only the background ledger writer may advance [settlement](storage.md).

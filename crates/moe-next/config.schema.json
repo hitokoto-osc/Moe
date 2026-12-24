@@ -48,6 +48,13 @@
     "Security": {
       "type": "object",
       "properties": {
+        "additional_cidrs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
         "allowed_cidr": {
           "type": "string"
         },

@@ -1,0 +1,155 @@
+use super::{Reply, TypedResponse};
+use crate::collector::{Statistic, View, millis};
+use axum::{
+    Extension, Router,
+    extract::{Request, State},
+    http::{Method, StatusCode, header::*},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde::Serialize;
+use std::sync::Arc;
+use uuid::Uuid;
+
+const UNKNOWN: &str = "Unknown";
+
+#[derive(Serialize)]
+struct Envelope<T> {
+    code: i16,
+    message: &'static str,
+    data: T,
+    request_id: Uuid,
+    ts: i64,
+}
+impl<T> Envelope<T> {
+    fn ok(request_id: Uuid, data: T) -> Self {
+        Self {
+            code: 200,
+            message: "ok",
+            data,
+            request_id,
+            ts: millis(),
+        }
+    }
+}
+#[derive(Serialize)]
+struct Empty {}
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Data {
+    Ready(Arc<Statistic>),
+    Missing(Empty),
+}
+#[derive(Serialize)]
+struct Info {
+    donate: &'static str,
+    copyright: &'static str,
+    feedback: Feedback,
+    build_info: Build,
+}
+#[derive(Serialize)]
+struct Feedback {
+    tips: &'static str,
+    email: [&'static str; 3],
+    qq: Contact,
+}
+#[derive(Serialize)]
+struct Contact {
+    group: u32,
+    person: u32,
+}
+#[derive(Serialize)]
+struct Build {
+    version: &'static str,
+    commit_hash: &'static str,
+    commit_time: &'static str,
+    generated_by: &'static str,
+    os: String,
+    debug: bool,
+}
+async fn root(Extension(id): Extension<Uuid>) -> Reply<Envelope<Info>> {
+    let info = Info {
+        donate: "Love us? donate at https://hitokoto.cn/donate",
+        copyright: "Moe, a lightweight hitokoto status merge tool, authored by MoeTeam. Built with love.",
+        feedback: Feedback {
+            tips: "if you find anything that not works as expected, you can contact us directly. Thanks.",
+            email: ["i@loli.oneline", "i@freejishu.com", "i@a632079.me"],
+            qq: Contact {
+                group: 33542648,
+                person: 442971704,
+            },
+        },
+        build_info: Build {
+            version: env!("CARGO_PKG_VERSION"),
+            commit_hash: option_env!("GITHUB_SHA").unwrap_or(UNKNOWN),
+            commit_time: UNKNOWN,
+            generated_by: "rustc",
+            os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            debug: cfg!(debug_assertions),
+        },
+    };
+    Ok(TypedResponse::ok(Envelope::ok(id, info)))
+}
+async fn ping(Extension(id): Extension<Uuid>) -> Reply<Envelope<Empty>> {
+    Ok(TypedResponse::ok(Envelope::ok(id, Empty {})))
+}
+async fn statistic(
+    State(view): State<View>,
+    Extension(id): Extension<Uuid>,
+) -> Reply<Envelope<Data>> {
+    let envelope = match view.read() {
+        Some(data) => Envelope::ok(id, Data::Ready(data)),
+        None => Envelope {
+            code: -1,
+            message: "The Status Data is not found. Please try again later.",
+            data: Data::Missing(Empty {}),
+            request_id: id,
+            ts: millis(),
+        },
+    };
+    Ok(TypedResponse::ok(envelope))
+}
+async fn cors(mut req: Request, next: Next) -> Response {
+    let id = Uuid::new_v4();
+    req.extensions_mut().insert(id);
+    let preflight = req.method() == Method::OPTIONS;
+    let mut response = if preflight {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    let h = response.headers_mut();
+    let value = HeaderValue::from_static;
+    if let Ok(request_id) = HeaderValue::from_str(&id.to_string()) {
+        h.insert(HeaderName::from_static("x-request-id"), request_id);
+    }
+    h.insert(SERVER, value("Moe"));
+    h.insert(ACCESS_CONTROL_ALLOW_ORIGIN, value("*"));
+    h.insert(ACCESS_CONTROL_ALLOW_CREDENTIALS, value("true"));
+    if preflight {
+        h.insert(
+            VARY,
+            value("Origin, Access-Control-Request-Method, Access-Control-Request-Headers"),
+        );
+        h.insert(
+            ACCESS_CONTROL_ALLOW_METHODS,
+            value("GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS"),
+        );
+        h.insert(
+            ACCESS_CONTROL_ALLOW_HEADERS,
+            value("Origin,Content-Length,Content-Type,Accept,Cookie"),
+        );
+    } else {
+        h.insert(VARY, value("Origin"));
+    }
+    response
+}
+pub(super) fn routes(view: View) -> Router {
+    Router::new()
+        .route("/", get(root))
+        .route("/v1/ping", get(ping))
+        .route("/v1/statistic", get(statistic))
+        .route_layer(middleware::from_fn(cors))
+        .with_state(view)
+}

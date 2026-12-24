@@ -1,12 +1,13 @@
 use super::{Error, Probe, Proof, Result, model::*};
+use crate::collector::Observation;
 use crate::storage::{Gap, LedgerStore, Mark, Reader, RegistryStore, RegistryWriter};
 use ipnet::Ipv4Net;
 use std::{
-    net::{Ipv4Addr, SocketAddrV4},
+    net::SocketAddrV4,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -17,38 +18,59 @@ pub fn now() -> Result<i64> {
         .as_secs() as i64)
 }
 
-struct Job {
-    cmd: Command,
-    proof: Option<Proof>,
-    reply: oneshot::Sender<Result<Receipt>>,
+enum Job {
+    Observe(Box<Observation>, oneshot::Sender<Result<()>>),
+    Change {
+        cmd: Box<Command>,
+        proof: Option<Proof>,
+        reply: oneshot::Sender<Result<Receipt>>,
+    },
 }
 #[derive(Clone)]
 pub struct Registry {
     store: Reader,
     queue: mpsc::Sender<Job>,
-    allowed: Ipv4Net,
+    allowed: Vec<Ipv4Net>,
     probe: Probe,
+    changes: watch::Receiver<u64>,
 }
 pub fn writer(
     store: Reader,
     mut db: impl RegistryWriter,
-    allowed: Ipv4Net,
+    allowed: Vec<Ipv4Net>,
     probe: Probe,
 ) -> (Registry, JoinHandle<()>) {
     let (queue, mut rx) = mpsc::channel::<Job>(128);
+    let (publish, changes) = watch::channel(0u64);
     let worker = tokio::spawn(async move {
         while let Some(job) = rx.recv().await {
-            let result = match now() {
-                Ok(t) => db.execute(&job.cmd, job.proof, t).await,
-                Err(e) => Err(e),
-            };
-            let _ = job.reply.send(result);
+            match job {
+                Job::Observe(obs, reply) => {
+                    let _ = reply.send(db.observe(&obs).await);
+                }
+                Job::Change { cmd, proof, reply } => {
+                    let result = match now() {
+                        Ok(t) => db.execute(&cmd, proof, t).await,
+                        Err(e) => Err(e),
+                    };
+                    if result.is_ok()
+                        && !matches!(
+                            cmd.action,
+                            Action::Heartbeat(..) | Action::Grant(..) | Action::Create(..)
+                        )
+                    {
+                        publish.send_modify(|v| *v = v.wrapping_add(1));
+                    }
+                    let _ = reply.send(result);
+                }
+            }
         }
     });
     (
         Registry {
             store,
             queue,
+            changes,
             allowed,
             probe,
         },
@@ -58,9 +80,21 @@ pub fn writer(
 impl Registry {
     fn permits(&self, a: SocketAddrV4) -> bool {
         a.port() == 9443
-            && self.allowed.contains(a.ip())
-            && (a.ip().is_private()
-                || (*a.ip() == Ipv4Addr::LOCALHOST && self.allowed.prefix_len() == 32))
+            && self.allowed.iter().any(|net| {
+                net.contains(a.ip())
+                    && (a.ip().is_private() || (a.ip().is_loopback() && net.prefix_len() == 32))
+            })
+    }
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.clone()
+    }
+    pub async fn observe(&self, obs: Observation) -> Result<()> {
+        let (reply, rx) = oneshot::channel();
+        self.queue
+            .send(Job::Observe(Box::new(obs), reply))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        rx.await.map_err(|_| Error::Unavailable)?
     }
     pub async fn list(&self) -> Result<Vec<Node>> {
         let t = now()?;
@@ -119,7 +153,11 @@ impl Registry {
         };
         let (reply, rx) = oneshot::channel();
         self.queue
-            .try_send(Job { cmd, proof, reply })
+            .try_send(Job::Change {
+                cmd: Box::new(cmd),
+                proof,
+                reply,
+            })
             .map_err(|_| Error::Unavailable)?;
         rx.await.map_err(|_| Error::Unavailable)?
     }

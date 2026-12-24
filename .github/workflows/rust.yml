@@ -59,7 +59,7 @@ jobs:
       - run: cargo build --workspace --bins --examples --locked
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
+          python-version: '3.15'
       - name: Validate dashboards and alert rules against the write contract
         run: |
           python -m pip install --only-binary=:all: -r tools/requirements-observability.txt

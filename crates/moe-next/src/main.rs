@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
-use moe_next::{Error, Probe, config, run};
+use moe_next::{Error, Probe, config, openapi, run};
 use std::{env, process::ExitCode};
 #[derive(strum::EnumString)]
 enum Task {
     #[strum(serialize = "--print-schema")]
     PrintSchema,
+    #[strum(serialize = "--print-openapi")]
+    PrintOpenapi,
     #[strum(serialize = "--check-config")]
     CheckConfig,
 }
@@ -26,6 +28,10 @@ async fn start() -> Result<(), Error> {
     match task {
         Some(Task::PrintSchema) => {
             println!("{}", config::schema()?);
+            return Ok(());
+        }
+        Some(Task::PrintOpenapi) => {
+            println!("{}", openapi()?);
             return Ok(());
         }
         Some(Task::CheckConfig) => {

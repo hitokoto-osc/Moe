@@ -2,6 +2,7 @@
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, EnumString, VariantArray};
+use utoipa::ToSchema;
 
 pub mod anchor_evidence;
 pub mod anchor_receipts;
@@ -29,6 +30,7 @@ pub mod settlement_watermarks;
     VariantArray,
     AsRefStr,
     EnumString,
+    ToSchema,
 )]
 #[sea_orm(rs_type = "String", db_type = "Text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +53,7 @@ pub enum Mode {
     VariantArray,
     AsRefStr,
     EnumString,
+    ToSchema,
 )]
 #[sea_orm(rs_type = "String", db_type = "Text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +109,7 @@ pub enum AuditKind {
     VariantArray,
     AsRefStr,
     EnumString,
+    ToSchema,
 )]
 #[sea_orm(rs_type = "String", db_type = "Text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]

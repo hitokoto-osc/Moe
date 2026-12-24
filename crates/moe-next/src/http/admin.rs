@@ -1,7 +1,7 @@
 use super::{
     Control,
     auth::{Conditions, Payload, Session},
-    error::{Reply, TypedResponse},
+    error::{Failure, Reply, TypedResponse},
 };
 use crate::{
     registry::{Group, model::*, targets},
@@ -16,10 +16,7 @@ use serde::Deserialize;
 
 pub fn routes() -> Router<Control> {
     Router::new()
-        .route(
-            "/session",
-            get(|s: Session| async move { TypedResponse::ok(s) }),
-        )
+        .route("/session", get(session_info))
         .route("/targets", get(preview))
         .route("/watermarks", get(marks))
         .route("/gaps", get(gaps))
@@ -32,18 +29,77 @@ pub fn routes() -> Router<Control> {
         .route("/nodes/{id}/retire", post(retire))
         .route("/nodes/{id}/rotate", post(rotate))
 }
-async fn marks(_: Session, State(c): State<Control>) -> Reply<Vec<Mark>> {
+
+#[utoipa::path(
+    get,
+    path = "/admin/api/v1/session",
+    operation_id = "getSession",
+    tag = "admin",
+    responses(
+        (status = 200, description = "Current authenticated admin session", body = Session),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden", body = Failure),
+    )
+)]
+pub(super) async fn session_info(s: Session) -> TypedResponse<Session> {
+    TypedResponse::ok(s)
+}
+
+#[utoipa::path(
+    get,
+    path = "/admin/api/v1/watermarks",
+    operation_id = "listWatermarks",
+    tag = "admin",
+    responses(
+        (status = 200, description = "Sealed ledger watermarks", body = [Mark]),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden", body = Failure),
+        (status = 503, description = "Registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn marks(_: Session, State(c): State<Control>) -> Reply<Vec<Mark>> {
     Ok(TypedResponse::ok(c.registry.watermarks().await?))
 }
-async fn gaps(_: Session, State(c): State<Control>) -> Reply<Vec<Gap>> {
+
+#[utoipa::path(
+    get,
+    path = "/admin/api/v1/gaps",
+    operation_id = "listGaps",
+    tag = "admin",
+    responses(
+        (status = 200, description = "Detected ledger coverage gaps", body = [Gap]),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden", body = Failure),
+        (status = 503, description = "Registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn gaps(_: Session, State(c): State<Control>) -> Reply<Vec<Gap>> {
     Ok(TypedResponse::ok(c.registry.gaps().await?))
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct View {
+pub(super) struct View {
     node_id: Option<NodeId>,
 }
-async fn preview(
+
+#[utoipa::path(
+    get,
+    path = "/admin/api/v1/targets",
+    operation_id = "listTargets",
+    tag = "admin",
+    params(
+        ("node_id" = Option<NodeId>, Query, description = "Optional edge node ID for peer-filtered HTTP SD view")
+    ),
+    responses(
+        (status = 200, description = "Prometheus HTTP SD target groups", body = [Group]),
+        (status = 400, description = "Invalid query parameter", body = Failure),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden", body = Failure),
+        (status = 503, description = "Registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn preview(
     _: Session,
     State(c): State<Control>,
     Query(view): Query<View>,
@@ -53,15 +109,72 @@ async fn preview(
         view.node_id.as_ref(),
     )))
 }
-async fn nodes(_: Session, State(c): State<Control>) -> Reply<Vec<Node>> {
+
+#[utoipa::path(
+    get,
+    path = "/admin/api/v1/nodes",
+    operation_id = "listNodes",
+    tag = "admin",
+    responses(
+        (status = 200, description = "All registered nodes", body = [Node]),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden", body = Failure),
+        (status = 503, description = "Registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn nodes(_: Session, State(c): State<Control>) -> Reply<Vec<Node>> {
     Ok(TypedResponse::ok(c.registry.list().await?))
 }
-async fn node(_: Session, State(c): State<Control>, Path(id): Path<NodeId>) -> Reply<Node> {
+
+#[utoipa::path(
+    get,
+    path = "/admin/api/v1/nodes/{id}",
+    operation_id = "getNode",
+    tag = "admin",
+    params(
+        ("id" = NodeId, Path, description = "Node identifier")
+    ),
+    responses(
+        (status = 200, description = "Node detail", body = Node),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden", body = Failure),
+        (status = 404, description = "Node not found", body = Failure),
+        (status = 503, description = "Registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn node(
+    _: Session,
+    State(c): State<Control>,
+    Path(id): Path<NodeId>,
+) -> Reply<Node> {
     let n = c.registry.node(&id).await?;
     let rev = n.revision;
     Ok(TypedResponse::ok(n).etag(rev))
 }
-async fn create(
+
+#[utoipa::path(
+    post,
+    path = "/admin/api/v1/nodes",
+    operation_id = "createNode",
+    tag = "admin",
+    params(
+        ("X-CSRF-Token" = String, Header, description = "CSRF token from current session"),
+        ("Idempotency-Key" = CommandKey, Header, description = "Idempotency key for command replay safety"),
+        ("If-Match" = String, Header, description = "Optimistic concurrency revision ETag (\"0\" for new node)"),
+    ),
+    request_body = Manual,
+    responses(
+        (status = 200, description = "Node creation receipt", body = Receipt),
+        (status = 400, description = "Invalid payload", body = Failure),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden or invalid CSRF token", body = Failure),
+        (status = 409, description = "Conflict", body = Failure),
+        (status = 412, description = "Revision mismatch", body = Failure),
+        (status = 428, description = "Missing precondition header", body = Failure),
+        (status = 503, description = "Registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn create(
     s: Session,
     State(c): State<Control>,
     cond: Conditions,
@@ -74,7 +187,30 @@ async fn create(
     ))
     .await
 }
-async fn grant(
+
+#[utoipa::path(
+    post,
+    path = "/admin/api/v1/grants",
+    operation_id = "createGrant",
+    tag = "admin",
+    params(
+        ("X-CSRF-Token" = String, Header, description = "CSRF token from current session"),
+        ("Idempotency-Key" = CommandKey, Header, description = "Idempotency key for command replay safety"),
+        ("If-Match" = String, Header, description = "Optimistic concurrency revision ETag"),
+    ),
+    request_body = Grant,
+    responses(
+        (status = 200, description = "Enrollment grant receipt", body = Receipt),
+        (status = 400, description = "Invalid payload", body = Failure),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden or invalid CSRF token", body = Failure),
+        (status = 409, description = "Conflict", body = Failure),
+        (status = 412, description = "Revision mismatch", body = Failure),
+        (status = 428, description = "Missing precondition header", body = Failure),
+        (status = 503, description = "Registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn grant(
     s: Session,
     State(c): State<Control>,
     cond: Conditions,
@@ -83,9 +219,34 @@ async fn grant(
     c.commit(cond.command(s.actor(), g.node_id.clone(), Action::Grant(g)))
         .await
 }
+
 macro_rules! endpoint {
-    ($name:ident,$payload:ty,$variant:ident) => {
-        async fn $name(
+    ($name:ident, $method:ident, $path:literal, $op:literal, $payload:ty, $variant:ident) => {
+        #[utoipa::path(
+            $method,
+            path = $path,
+            operation_id = $op,
+            tag = "admin",
+            params(
+                ("id" = NodeId, Path, description = "Node identifier"),
+                ("X-CSRF-Token" = String, Header, description = "CSRF token from current session"),
+                ("Idempotency-Key" = CommandKey, Header, description = "Idempotency key for command replay safety"),
+                ("If-Match" = String, Header, description = "Expected node revision ETag"),
+            ),
+            request_body = $payload,
+            responses(
+                (status = 200, description = "Mutation receipt", body = Receipt),
+                (status = 400, description = "Invalid payload", body = Failure),
+                (status = 401, description = "Unauthorized", body = Failure),
+                (status = 403, description = "Forbidden or invalid CSRF token", body = Failure),
+                (status = 404, description = "Node not found", body = Failure),
+                (status = 409, description = "Conflict or invalid state transition", body = Failure),
+                (status = 412, description = "Revision mismatch", body = Failure),
+                (status = 428, description = "Missing precondition header", body = Failure),
+                (status = 503, description = "Registry unavailable", body = Failure),
+            )
+        )]
+        pub(super) async fn $name(
             s: Session,
             State(c): State<Control>,
             Path(id): Path<NodeId>,
@@ -97,10 +258,59 @@ macro_rules! endpoint {
         }
     };
 }
-endpoint!(edit, Edit, Patch);
-endpoint!(remove, Note, Delete);
-endpoint!(approve, Approval, Approve);
-endpoint!(drain, Note, Drain);
-endpoint!(resume, Note, Resume);
-endpoint!(retire, Retirement, Retire);
-endpoint!(rotate, Rotation, Rotate);
+endpoint!(
+    edit,
+    patch,
+    "/admin/api/v1/nodes/{id}",
+    "editNode",
+    Edit,
+    Patch
+);
+endpoint!(
+    remove,
+    delete,
+    "/admin/api/v1/nodes/{id}",
+    "deleteNode",
+    Note,
+    Delete
+);
+endpoint!(
+    approve,
+    post,
+    "/admin/api/v1/nodes/{id}/approve",
+    "approveNode",
+    Approval,
+    Approve
+);
+endpoint!(
+    drain,
+    post,
+    "/admin/api/v1/nodes/{id}/drain",
+    "drainNode",
+    Note,
+    Drain
+);
+endpoint!(
+    resume,
+    post,
+    "/admin/api/v1/nodes/{id}/resume",
+    "resumeNode",
+    Note,
+    Resume
+);
+endpoint!(
+    retire,
+    post,
+    "/admin/api/v1/nodes/{id}/retire",
+    "retireNode",
+    Retirement,
+    Retire
+);
+endpoint!(
+    rotate,
+    post,
+    "/admin/api/v1/nodes/{id}/rotate",
+    "rotateNode",
+    Rotation,
+    Rotate
+);

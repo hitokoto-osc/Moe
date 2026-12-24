@@ -11,6 +11,9 @@ BINARY = ROOT / 'target/debug' / ('moe-next.exe' if os.name == 'nt' else 'moe-ne
 schema = json.loads(subprocess.check_output([BINARY, '--print-schema']))
 if schema != json.loads((CRATE / 'config.schema.json').read_text(encoding='utf-8')):
     raise SystemExit('config.schema.json is stale')
+openapi = json.loads(subprocess.check_output([BINARY, '--print-openapi']))
+if openapi != json.loads((CRATE / 'admin.openapi.json').read_text(encoding='utf-8')):
+    raise SystemExit('admin.openapi.json is stale')
 with tempfile.TemporaryDirectory() as tmp:
     file = Path(tmp) / 'config.yml'
     sample = (CRATE / 'config.example.yml').read_text(encoding='utf-8')

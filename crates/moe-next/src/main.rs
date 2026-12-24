@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use moe_next::{Error, LedgerTask, Probe, config, openapi, operate, run};
+use moe_next::{Error, LedgerTask, Probe, config, openapi, operate, public_openapi, run};
 use std::{env, process::ExitCode};
 #[derive(strum::EnumString)]
 enum Task {
@@ -7,6 +7,8 @@ enum Task {
     PrintSchema,
     #[strum(serialize = "--print-openapi")]
     PrintOpenapi,
+    #[strum(serialize = "--print-public-openapi")]
+    PrintPublicOpenapi,
     #[strum(serialize = "--check-config")]
     CheckConfig,
 }
@@ -39,6 +41,10 @@ async fn start() -> Result<(), Error> {
         }
         Some(Ok(Task::PrintOpenapi)) => {
             println!("{}", openapi()?);
+            return Ok(());
+        }
+        Some(Ok(Task::PrintPublicOpenapi)) => {
+            println!("{}", public_openapi()?);
             return Ok(());
         }
         Some(Ok(Task::CheckConfig)) => {

@@ -11,32 +11,40 @@ use chrono::{DateTime, Datelike, Months, TimeZone};
 use chrono_tz::Asia::Taipei;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
+use utoipa::{IntoParams, ToSchema};
 
 use tokio::{
     sync::{Mutex, Semaphore},
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Default, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Default, Serialize, Deserialize, ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
-enum Grain {
+pub(crate) enum Grain {
     #[default]
     Hour,
     Day,
     Month,
 }
-#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Default, Deserialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Default, Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub struct Query {
+    /// Target site scope (defaults to all)
     #[serde(default)]
     site: Scope,
+    /// Inclusive start Unix timestamp in whole UTC hours (must pair with to)
     from: Option<i64>,
+    /// Exclusive end Unix timestamp in whole UTC hours (at most 12 calendar months)
     to: Option<i64>,
+    /// Aggregation bucket grain (hour, day, or month in Asia/Taipei; at most 744 points)
     #[serde(default)]
     grain: Grain,
 }
-#[derive(Serialize)]
-struct Point {
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Point {
     from: i64,
     to: i64,
     delta: Option<String>,
@@ -44,19 +52,22 @@ struct Point {
     expected_s: i64,
     sealed: bool,
 }
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-enum Reason {
+#[schema(as = GapReason)]
+pub(crate) enum Reason {
     MissingEvidence,
     IncompleteCoverage,
 }
-#[derive(Serialize)]
-struct Gap {
+#[derive(Serialize, ToSchema)]
+#[schema(as = LedgerGap)]
+pub(crate) struct Gap {
     from: i64,
     to: i64,
     reason: Reason,
 }
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
+#[schema(as = V2StatisticResponse)]
 pub struct Response {
     site: Scope,
     generation: i64,

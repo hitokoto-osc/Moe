@@ -16,15 +16,17 @@ use axum::{
 };
 use serde::Serialize;
 use std::sync::Arc;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 const UNKNOWN: &str = "Unknown";
 
-#[derive(Serialize)]
-struct Envelope<T> {
+#[derive(Serialize, ToSchema)]
+pub(super) struct Envelope<T> {
     code: i16,
     message: &'static str,
     data: T,
+    #[schema(value_type = String, format = "uuid")]
     request_id: Uuid,
     ts: i64,
 }
@@ -40,12 +42,37 @@ impl<T> Envelope<T> {
     }
 }
 #[derive(Serialize)]
-struct Empty {}
+pub(super) struct Empty {}
+impl utoipa::PartialSchema for Empty {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::schema::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::Object)
+            .additional_properties(Some(
+                utoipa::openapi::schema::AdditionalProperties::FreeForm(false),
+            ))
+            .max_properties(Some(0))
+            .into()
+    }
+}
+impl utoipa::ToSchema for Empty {}
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Data {
+pub(super) enum Data {
     Ready(Arc<Statistic>),
     Missing(Empty),
+}
+impl utoipa::PartialSchema for Data {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::schema::OneOfBuilder::new()
+            .item(utoipa::openapi::Ref::from_schema_name(Statistic::name()))
+            .item(utoipa::openapi::Ref::from_schema_name(Empty::name()))
+            .into()
+    }
+}
+impl utoipa::ToSchema for Data {
+    fn name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("V1StatisticData")
+    }
 }
 #[derive(Serialize)]
 struct Info {
@@ -100,7 +127,16 @@ async fn root(Extension(id): Extension<Uuid>) -> Reply<Envelope<Info>> {
 async fn ping(Extension(id): Extension<Uuid>) -> Reply<Envelope<Empty>> {
     Ok(TypedResponse::ok(Envelope::ok(id, Empty {})))
 }
-async fn statistic(
+#[utoipa::path(
+    get,
+    path = "/v1/statistic",
+    operation_id = "getV1Statistic",
+    tag = "public",
+    responses(
+        (status = 200, description = "Merged live public v1 statistics (code=200 when published, code=-1 with empty data when unavailable)", body = Envelope<Data>)
+    )
+)]
+pub(super) async fn statistic(
     State(view): State<View>,
     Extension(id): Extension<Uuid>,
 ) -> Reply<Envelope<Data>> {

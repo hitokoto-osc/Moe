@@ -4,7 +4,9 @@ mod poller;
 #[cfg(test)]
 mod view_tests;
 pub(crate) use evidence::{Anchor, Counts, Durable, Sample, Site};
-pub(crate) use merge::Statistic;
+pub(crate) use merge::{
+    Aggregate, All, Down, Hitokoto, Memory, Series, ServerStatus, Statistic, Status,
+};
 
 use crate::registry::{
     self, Probe, Registry,

@@ -6,40 +6,74 @@ use crate::registry::model::{Label, NodeId};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use utoipa::ToSchema;
 
-#[derive(Deserialize, Serialize)]
-struct Memory {
+#[derive(Deserialize, Serialize, ToSchema)]
+pub(crate) struct Memory {
     total: f64,
     free: f64,
     usage: f64,
 }
-#[derive(Deserialize, Serialize, Clone, Default)]
-struct Hitokoto {
+#[derive(Deserialize, Serialize, Clone, Default, ToSchema)]
+pub(crate) struct Hitokoto {
     category: Option<Vec<String>>,
     total: u64,
     last_updated: i64,
 }
-#[derive(Deserialize, Serialize)]
-struct ServerStatus {
+#[derive(Deserialize, Serialize, ToSchema)]
+pub(crate) struct ServerStatus {
     memory: Memory,
     load: [f64; 3],
     hitokoto: Hitokoto,
 }
-#[derive(Serialize, Default)]
-struct Status {
+#[derive(Serialize, Default, ToSchema)]
+pub(crate) struct Status {
     load: [f64; 3],
     memory: f64,
     hitokoto: Hitokoto,
     child_status: Option<Vec<ServerStatus>>,
 }
 
+const WIDE_COUNTER_NOTE: &str = "Non-negative integer counter (wide u128 live sum; JS clients may lose precision above 2^53-1 — use /v2/statistic decimal strings for permanent exact totals)";
+
+fn wide_counter_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    utoipa::openapi::schema::ObjectBuilder::new()
+        .schema_type(utoipa::openapi::schema::Type::Integer)
+        .minimum(Some(0))
+        .description(Some(WIDE_COUNTER_NOTE))
+        .into()
+}
+
+fn wide_counter_array_schema(
+    len: usize,
+) -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    utoipa::openapi::schema::ArrayBuilder::new()
+        .items(wide_counter_schema())
+        .min_items(Some(len))
+        .max_items(Some(len))
+        .into()
+}
+
+fn day_map_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    wide_counter_array_schema(24)
+}
+
+fn five_minutes_map_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    wide_counter_array_schema(5)
+}
+
 // Wide accumulators preserve exact sums across u64 peers.
-#[derive(Default, Deserialize, Serialize)]
-struct Series<T = u128> {
+#[derive(Default, Deserialize, Serialize, ToSchema)]
+pub(crate) struct Series<T = u128> {
+    #[schema(schema_with = wide_counter_schema)]
     total: T,
+    #[schema(schema_with = wide_counter_schema)]
     past_minute: T,
+    #[schema(schema_with = wide_counter_schema)]
     past_hour: T,
+    #[schema(schema_with = wide_counter_schema)]
     past_day: T,
+    #[schema(schema_with = day_map_schema)]
     day_map: [T; 24],
 }
 impl Series {
@@ -53,10 +87,12 @@ impl Series {
         }
     }
 }
-#[derive(Default, Deserialize, Serialize)]
-struct All<T = u128> {
+#[derive(Default, Deserialize, Serialize, ToSchema)]
+pub(crate) struct All<T = u128> {
     #[serde(flatten)]
+    #[schema(value_type = Series)]
     series: Series<T>,
+    #[schema(schema_with = five_minutes_map_schema)]
     five_minutes_map: [T; 5],
 }
 #[derive(Deserialize)]
@@ -100,17 +136,19 @@ impl Peer {
                 .all(|x| (0.0..=u64::MAX as f64).contains(x))
     }
 }
-#[derive(Default, Serialize)]
-struct Aggregate {
+#[derive(Default, Serialize, ToSchema)]
+pub(crate) struct Aggregate {
+    #[schema(value_type = All)]
     all: All,
+    #[schema(value_type = Option<BTreeMap<String, Series>>)]
     hosts: Option<BTreeMap<Site, Series>>,
 }
-#[derive(Serialize)]
-struct Down {
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Down {
     id: Label,
     start_timestamp: i64,
 }
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, ToSchema)]
 pub struct Statistic {
     version: String,
     children: Option<Vec<NodeId>>,

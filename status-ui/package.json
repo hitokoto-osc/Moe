@@ -1,0 +1,33 @@
+{
+  "name": "moe-next-status-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.10",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "codegen": "openapi-ts",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write src",
+    "format:check": "prettier --check src"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.108.9",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@hey-api/openapi-ts": "^0.99.0",
+    "@tailwindcss/vite": "^4.2.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "prettier": "^3.8.0",
+    "tailwindcss": "^4.2.0",
+    "typescript": "^6.0.0",
+    "vite": "^8.0.0"
+  }
+}

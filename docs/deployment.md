@@ -1,4 +1,4 @@
-# Deploy Moe Next 2.0.1 and Hitokoto API 3.1.0
+# Deploy Moe Next 2.1.0 and Hitokoto API 3.1.0
 
 Use the [center stack](../deploy/compose/moe/) on a dedicated Linux host
 and one [node stack](../deploy/compose/node/) per independent API instance.
@@ -122,8 +122,8 @@ generic diagnostic to avoid exposing input.
 
 ### Optional node signing with a dedicated intermediate CA
 
-Use a build that includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once).
-The 2.0.1 image supports manual rotation only. Leave `MOE_NEXT_ISSUER_CA_PEM`
+The 2.1.0 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
+and the one-time issuance modal in `/admin/ui/`. Leave `MOE_NEXT_ISSUER_CA_PEM`
 unset for manual operation. This signing key is independent of the probe
 client identity and the gateway key. Those credentials are still required.
 

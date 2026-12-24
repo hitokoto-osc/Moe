@@ -1,6 +1,6 @@
 # Moe Next development
 
-Use the pinned Rust toolchain, edition 2024 and workspace resolver 3. Keep the Go service independently buildable through the transition. Target `next` with English Conventional Commit titles. Keep repository documentation in English.
+Use the pinned Rust toolchain, edition 2024 and workspace resolver 3. Target `main` with English Conventional Commit titles. Keep repository documentation in English. The original Go service is archived on `legacy/v1`.
 
 - Put public module declarations in `name.rs` and leaf files under `name/`. Use sibling `*_tests.rs` files. No `mod.rs`. Every crate root forbids unsafe code.
 - Parse untrusted inputs once. Use `IpAddr`, `SocketAddr`, `NonZeroU16` or a checked Port and domain types such as NodeId and Revision. Revalidate persisted data on read. Bind SQL parameters. Keep credentials out of config dumps, diagnostics, audits and test output.
@@ -17,12 +17,14 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --workspace --bins --examples --locked
+python -m pip install --only-binary=:all: -r tools/requirements-observability.txt
+python tools/test-observability.py
 python tools/test-schema.py
 python -m unittest discover -s tests -v
 python tools/test-postgres.py
 ```
 
-For the embedded console, run the [SPA build](../spec/architecture.md#embedded-admin-application) before compiling Rust. The example binary used in the test suite binds loopback port 9443 for its temporary snapshot peer. Run those tests serially. See [service discovery](../spec/service-discovery-protocol.md) and [storage](../spec/storage.md).
+For the console and public status page, run [both frontend builds](../../README.md#build-and-run-locally) before compiling Rust. The example binary used in the test suite binds loopback port 9443 for its temporary snapshot peer. Run those tests serially. See [service discovery](../spec/service-discovery-protocol.md) and [storage](../spec/storage.md).
 
 ## Database changes
 

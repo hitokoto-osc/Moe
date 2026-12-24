@@ -5,6 +5,11 @@ internal:
   host: 127.0.0.1
   port: 8081
 database: sqlite://moe.db
+tsdb:
+  backend: victoria_metrics
+  write_port: 8428
+  read_port: 9081
+  # receipt: /run/moe/independent-publication.json
 security:
   origin: https://control.example.invalid
   allowed_cidr: 10.24.0.0/16

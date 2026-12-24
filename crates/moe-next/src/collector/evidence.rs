@@ -45,13 +45,13 @@ impl TryFrom<String> for Site {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Counts {
-    all: u64,
-    sites: BTreeMap<Site, u64>,
+    pub all: u64,
+    pub sites: BTreeMap<Site, u64>,
 }
 impl Counts {
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.sites.contains_key(&Site::Other)
             && self
                 .sites
@@ -71,7 +71,7 @@ pub struct Sample {
     pub sampled_at_s: i64,
     pub lifetime: Counts,
     pub process: Counts,
-    pending_import: bool,
+    pub pending_import: bool,
 }
 #[derive(Deserialize, Serialize, Copy, Clone, PartialEq, Eq)]
 pub struct Durable {
@@ -87,7 +87,7 @@ pub struct Anchor {
     pub durable: Durable,
 }
 impl Sample {
-    fn valid(&self, d: Durable) -> bool {
+    pub fn valid(&self, d: Durable) -> bool {
         !self.pending_import
             && self.generation > 0
             && self.sample_seq > 0

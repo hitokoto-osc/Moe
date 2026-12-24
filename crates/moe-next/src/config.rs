@@ -77,6 +77,8 @@ impl DatabaseUrl {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
+    pub tsdb: crate::tsdb::Settings,
     pub public: Listener,
     pub internal: Listener,
     #[schemars(with = "String", regex(pattern = "^(sqlite|postgres|postgresql)://.+"))]

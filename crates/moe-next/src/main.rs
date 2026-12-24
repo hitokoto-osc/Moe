@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use moe_next::{Error, Probe, config, run};
+use moe_next::{Error, LedgerTask, Probe, config, operate, run};
 use std::{env, process::ExitCode};
 #[derive(strum::EnumString)]
 enum Task {
@@ -14,22 +14,33 @@ async fn start() -> Result<(), Error> {
     let task = args
         .next()
         .map(|v| {
-            v.into_string()
-                .map_err(|_| Error::Invalid)?
+            v.to_str()
+                .ok_or(Error::Invalid)?
                 .parse::<Task>()
-                .map_err(|_| Error::Invalid)
+                .map(Ok)
+                .or_else(|_| {
+                    v.into_string()
+                        .map_err(|_| Error::Invalid)?
+                        .parse::<LedgerTask>()
+                        .map(Err)
+                        .map_err(|_| Error::Invalid)
+                })
         })
         .transpose()?;
     if args.next().is_some() {
         return Err(Error::Invalid);
     }
     match task {
-        Some(Task::PrintSchema) => {
+        Some(Ok(Task::PrintSchema)) => {
             println!("{}", config::schema()?);
             return Ok(());
         }
-        Some(Task::CheckConfig) => {
+        Some(Ok(Task::CheckConfig)) => {
             config::load()?;
+            return Ok(());
+        }
+        Some(Err(task)) => {
+            println!("{}", operate(task, config::load()?).await?);
             return Ok(());
         }
         None => (),

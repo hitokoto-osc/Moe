@@ -3,7 +3,7 @@ mod merge;
 mod poller;
 #[cfg(test)]
 mod view_tests;
-pub(crate) use evidence::Anchor;
+pub(crate) use evidence::{Anchor, Counts, Durable, Sample, Site};
 pub(crate) use merge::Statistic;
 
 use crate::registry::{

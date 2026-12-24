@@ -16,6 +16,13 @@ use sea_orm::{
 };
 
 impl RegistryWriter for Writer {
+    async fn settle(
+        &mut self,
+        b: crate::ledger::rollup::Batch,
+        at: i64,
+    ) -> Result<crate::ledger::model::State> {
+        self.commit_batch(b, at).await
+    }
     async fn observe(&mut self, obs: &crate::collector::Observation) -> Result<()> {
         observation::record(self, obs).await
     }
@@ -167,12 +174,14 @@ async fn update_status(
         StatusChange::Beat { at, version } => {
             row.heartbeat_at = Set(Some(at));
             row.version = Set(Some(version.as_str().to_owned()));
-            [C::HeartbeatAt, C::Version]
+            vec![C::HeartbeatAt, C::Version]
         }
         StatusChange::Checked(p) => {
             row.last_ok = Set(Some(p.sampled));
             row.durable_at = Set(Some(p.durable_at));
-            [C::LastOk, C::DurableAt]
+            row.down_since = Set(None);
+            row.last_error = Set(None);
+            vec![C::LastOk, C::DurableAt, C::DownSince, C::LastError]
         }
     };
     status::Entity::insert(row)

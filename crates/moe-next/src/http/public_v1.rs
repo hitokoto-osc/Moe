@@ -3,7 +3,13 @@ use crate::collector::{Statistic, View, millis};
 use axum::{
     Extension, Router,
     extract::{Request, State},
-    http::{Method, StatusCode, header::*},
+    http::{
+        HeaderName, HeaderValue, Method, StatusCode,
+        header::{
+            ACCESS_CONTROL_ALLOW_CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS,
+            ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN, SERVER, VARY,
+        },
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,

@@ -41,8 +41,11 @@ pub async fn open(url: &DatabaseUrl) -> Result<(Reader, Writer)> {
     });
     let writer = Database::connect(primary).await?;
     migration::run(&writer, migration::Direction::Up).await?;
+    Ok((inspect(url).await?, Writer(writer)))
+}
+pub async fn inspect(url: &DatabaseUrl) -> Result<Reader> {
     let mut secondary = options(url, 4);
     secondary.map_sqlx_sqlite_opts(|o| o.read_only(true).busy_timeout(Duration::from_secs(3)));
     let reader = Database::connect(secondary).await?;
-    Ok((Reader(reader), Writer(writer)))
+    Ok(Reader(reader))
 }

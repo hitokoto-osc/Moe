@@ -11,7 +11,11 @@ import signal
 import socket
 import sqlite3
 import subprocess
+import struct
 import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from urllib.parse import urlsplit, parse_qs
 import time
 import unittest
 import uuid
@@ -206,17 +210,18 @@ class Process(unittest.TestCase):
 class Registry(Process):
     def test_migration_roundtrip(self):
         self.stop()
-        self.migrate("up", 3)
-        self.migrate("up", 3)
+        self.migrate("up", 4)
+        self.migrate("up", 4)
+        self.migrate("down", 3)
         self.migrate("down", 2)
         self.migrate("down", 1)
         self.migrate("down", 0)
-        self.migrate("up", 3)
+        self.migrate("up", 4)
         self.start()
-        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(3,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(4,)])
         if not self.postgres:
             tables = self.sql("PRAGMA table_list")
-            self.assertEqual(sum(row[-1] for row in tables), 12)
+            self.assertEqual(sum(row[-1] for row in tables), 13)
         self.change(NODES, 0, self.manual())
         self.assertEqual(self.get(NODES + "/n01")["revision"], 1)
 
@@ -261,6 +266,7 @@ class Registry(Process):
             return
         # Exercise upgrade of an existing v1 database with more than one replay window.
         self.stop()
+        self.migrate("down", 3)
         self.migrate("down", 2)
         self.migrate("down", 1)
         self.sql("DROP TABLE seaql_migrations")
@@ -269,7 +275,7 @@ class Registry(Process):
                  "action,reason,before_revision,after_revision,receipt,committed_at "
                  "FROM command_log WHERE action='heartbeat'")
         self.start()
-        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(3,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(4,)])
         self.assertEqual(self.sql("SELECT action,count(*) FROM command_log GROUP BY action ORDER BY action"),
                          [("create", 1), ("heartbeat", 32)])
         self.assertEqual(self.get(NODES + "/n01")["revision"], 1)
@@ -425,7 +431,10 @@ class Preflight(Process):
         note = dict(reason="maintenance")
         self.change(url + "/drain", 2, note)
         self.assertEqual(self.get(SD, role=role), groups)
+        self.sql("UPDATE node_status_cache SET down_since=1, last_error='timeout'")
         self.change(url + "/resume", 3, note)
+        self.assertIsNone(self.get(url)["down_since"])
+        self.assertIsNone(self.get(url)["last_error"])
         self.change(url + "/drain", 4, note)
         self.change(url + "/retire", 5, dict(note, traffic_stopped=True, tail_confirmed=False), expected=409)
         self.change(url + "/retire", 5, dict(note, traffic_stopped=True, tail_confirmed=True))
@@ -555,3 +564,236 @@ class Collection(Process):
         self.assertEqual(private["children"], ["tw01"])
         self.assertEqual(private["down_server"], [])
         self.assertEqual(private["requests"]["all"]["total"], 1000)
+
+V2 = "/v2/statistic"
+CUT = HOUR - 56*3600
+HOST = "v1.hitokoto.cn"
+
+
+def vector(value):
+    return dict(all=value, sites={HOST: value, "other": 0})
+
+
+class MockVM(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        q = parse_qs(url.query)
+        if url.path != "/api/v1/export" or 'node_id="n01"' not in q["match[]"][0]:
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.end_headers()
+        start = int(q["start"][0])
+        end = min(int(q["end"][0]), CUT+8*3600)
+        times = [t for t in range(start, end+1, 15)
+                 if not self.server.disconnected or not CUT+3600 <= t < CUT+7*3600]
+
+        def line(name, values, **labels):
+            metric = dict(__name__=name, node_id="n01", job="hitokoto", instance="n01", **labels)
+            data = dict(metric=metric, timestamps=[t*1000 for t in times], values=values)
+            self.wfile.write(json.dumps(data).encode()+b"\n")
+        line("process_start_time_seconds", [CUT-86400]*len(times))
+        line("hitokoto_site_requests_total", [70+(t-CUT)//360 for t in times], site=HOST)
+        line("hitokoto_site_requests_total", [0]*len(times), site="other")
+
+    def do_POST(self):
+        if self.path != "/api/v1/write":
+            self.send_error(404)
+            return
+        chunks = []
+        if self.headers.get("Transfer-Encoding") == "chunked":
+            while True:
+                n = int(self.rfile.readline(), 16)
+                chunks.append(self.rfile.read(n))
+                self.rfile.readline()
+                if n == 0:
+                    break
+        else:
+            chunks.append(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.writes.append((self.headers, b"".join(chunks)))
+        self.send_response(self.server.status)
+        self.end_headers()
+
+
+def remote_batch(ts, node=None):
+    # Protobuf v1, one series and one sample in a literal Snappy block.
+    def varint(n):
+        return bytes([(n & 127) | 128]) + varint(n >> 7) if n >= 128 else bytes([n])
+
+    def field(n, value):
+        return bytes([n*8+2]) + varint(len(value)) + value
+
+    labels = {"__name__": "hitokoto_site_requests_total", "site": HOST, "instance": "untrusted"}
+    if node:
+        labels["node_id"] = node
+    entries = b"".join(field(1, field(1, k.encode())+field(2, v.encode())) for k, v in labels.items())
+    sample = b"\x09"+struct.pack("<d", 7)+b"\x10"+varint(ts)
+    raw = field(1, entries+field(2, sample))
+    return varint(len(raw))+bytes([240, len(raw)-1])+raw
+
+
+class Ledger(Process):
+    fixture = True
+
+    def setUp(self):
+        self.vm = ThreadingHTTPServer(("127.0.0.1", 0), MockVM)
+        self.vm.disconnected = True
+        self.vm.writes = []
+        self.vm.status = 204
+        Thread(target=self.vm.serve_forever, daemon=True).start()
+        self.addCleanup(self.vm.server_close)
+        self.addCleanup(self.vm.shutdown)
+        super().setUp()
+
+    def start(self):
+        file = self.dir / "config.yml"
+        port = self.vm.server_port
+        text = file.read_text().replace("read_port: 9081", f"read_port: {port}")
+        text = text.replace("write_port: 8428", f"write_port: {port}")
+        text = text.replace("# receipt: /run/moe/independent-publication.json", "receipt: receipt.json")
+        file.write_text(text)
+        super().start()
+
+    def cli(self, command, data=None, fail=False):
+        result = subprocess.run([BIN / ("moe-next" + EXE), "--"+command], cwd=self.dir,
+                                env=dict(os.environ, MOE_NEXT_DATABASE=self.database),
+                                input=json.dumps(data).encode(), capture_output=True, timeout=30)
+        if fail:
+            self.assertNotEqual(result.returncode, 0)
+            return
+        self.assertEqual(result.returncode, 0, result.stderr.decode()[:100])
+        return json.loads(result.stdout)
+
+    def confirm(self, state):
+        proof = dict(state=state, backup_hash="a"*64, confirmed_at=int(time.time()), drained_through=HOUR)
+        (self.dir / "receipt.json").write_text(json.dumps(proof))
+
+    def enroll(self):
+        payload = snapshot()
+        payload["anchors"] = [
+            dict(instance_id=INSTANCE, generation=1, sample_seq=i+1, sampled_at_s=CUT+i*3600,
+                 pending_import=False, process=vector(70+i*10), lifetime=vector(1000+i*10),
+                 durable=dict(generation=1, sequence=i+1, through_sample_seq=i+1,
+                              last_second=CUT+i*3600)) for i in range(9)]
+        payload["sample"]["lifetime"] = vector(1080)
+        payload["sample"]["process"] = vector(0)
+        self.write_snapshot(1, payload)
+        self.change(NODES, 0, self.manual())
+        self.change(NODES+"/n01/approve", 1, dict(reason="verified", source_verified=True))
+
+    def test_remote_write(self):
+        self.enroll()
+        path = "/internal/write"
+
+        def write(body, expected, role="node", fp=None):
+            h = self.headers(role, fp=fp)
+            h.update({"Content-Type": "application/x-protobuf", "Content-Encoding": "snappy",
+                      "X-Prometheus-Remote-Write-Version": "0.1.0"})
+            conn = http.client.HTTPConnection("127.0.0.1", self.control, timeout=5)
+            try:
+                conn.request("POST", path, body=body, headers=h)
+                res = conn.getresponse()
+                res.read()
+                self.assertEqual(res.status, expected)
+            finally:
+                conn.close()
+
+        ts = int(time.time()*1000)
+        batch = remote_batch(ts)
+        write(batch, 403, fp="a"*64)
+        write(remote_batch(ts-60000), 403)
+        write(remote_batch(ts, "n02"), 403)
+        write(remote_batch(ts, "n01"), 403, role="central")
+        write(b"bad", 400)
+        self.assertFalse(self.vm.writes)
+        write(batch, 204)
+        headers, body = self.vm.writes[0]
+        self.assertNotIn("X-Moe-Gateway-Key", headers)
+        self.assertEqual(headers["Content-Encoding"], "snappy")
+        self.assertNotIn(b"untrusted", body)
+        self.assertIn(b"n01", body)
+        self.vm.status = 500
+        write(batch, 503)
+        self.assertEqual(self.sql("SELECT count(*) FROM lifetime_totals"), [(0,)])
+
+    def test_freeze_replay_backup_and_recovery(self):
+        self.enroll()
+        deadline = time.monotonic()+12
+        while self.sql("SELECT count(*) FROM anchor_evidence") != [(9,)]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.3)
+        self.stop()
+        # Reconstruct a committed active segment preceding the archived test hours.
+        self.sql(f"UPDATE node_registry SET valid_from={CUT-7200}, valid_to={CUT-3600} WHERE revision=1")
+        self.sql(f"UPDATE node_registry SET valid_from={CUT-3600}, active_at={CUT-3600} WHERE revision=2")
+        plan = dict(migration_id="freeze-2026", cutover=CUT, approved_by="reviewer",
+                    sources={"n01": "disk-01"}, evidence_hash="e"*64)
+        self.sql("UPDATE anchor_receipts SET through_sample_seq=0 WHERE sequence=1")
+        self.cli("freeze", plan, fail=True)
+        self.assertEqual(self.sql("SELECT count(*) FROM migration_manifests"), [(0,)])
+        self.sql("UPDATE anchor_receipts SET through_sample_seq=1 WHERE sequence=1")
+        baseline = self.cli("freeze", plan)
+        self.assertEqual(baseline["totals"]["all"], 1000)
+        self.assertEqual(self.cli("freeze", plan), baseline)
+        self.cli("freeze", dict(plan, cutover=CUT+3600), fail=True)
+        self.assertEqual(self.cli("reconcile"), baseline)
+        self.confirm(baseline)
+        first = self.cli("reconcile")
+        self.assertEqual((first["generation"], first["sealed_before"], first["totals"]["all"]),
+                         (1, CUT+3600, 1010))
+        self.vm.disconnected = False
+        self.assertEqual(self.cli("reconcile"), first)
+        self.confirm(first)
+        final = self.cli("reconcile")
+        self.assertEqual((final["generation"], final["sealed_before"], final["totals"]["all"]),
+                         (2, CUT+8*3600, 1080))
+        self.assertEqual(self.cli("reconcile"), final)
+        self.assertEqual(self.cli("verify-recovery"), first)
+        self.confirm(final)
+        self.assertEqual(self.cli("reconcile"), final)
+        self.confirm(dict(final, generation=final["generation"] + 1))
+        self.cli("verify-recovery", fail=True)
+        self.confirm(first)
+        self.cli("verify-recovery", fail=True)
+        self.confirm(final)
+        correction = dict(correction_id="reviewed-tail", site=HOST, amount=4,
+                          evidence_hash="b"*64, approved_by="operator")
+        self.cli("correct", dict(correction, amount=2**63-1), fail=True)
+        self.assertEqual(self.cli("inspect-ledger"), final)
+        fixed = self.cli("correct", correction)
+        self.assertEqual(fixed["totals"]["all"], 1084)
+        self.assertEqual(self.cli("correct", correction), fixed)
+        self.cli("correct", dict(correction, amount=8), fail=True)
+        self.assertEqual(self.cli("freeze", plan), fixed)
+        self.confirm(fixed)
+        self.start()
+        deadline = time.monotonic()+6
+        while True:
+            try:
+                data = self.get(V2, public=True, role=None)
+                break
+            except AssertionError:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.2)
+        self.assertEqual(data["total"], "1084")
+        marks = self.get(ADMIN + "/watermarks")
+        self.assertEqual(len(marks), 8)
+        self.assertTrue(all(not row["awaiting_backup"] and row["published_generation"] == 3
+                            for row in marks))
+        self.assertTrue(self.get(ADMIN + "/gaps"))
+        self.assertNotIn("points", data)
+        url = f"{V2}?site={HOST}&from={CUT}&to={CUT+9*3600}"
+        hourly = self.get(url, public=True, role=None)
+        self.assertEqual([p["delta"] for p in hourly["points"]], ["10"]*8+[None])
+        self.assertEqual(hourly["points"][0]["observed_s"], 3600)
+        self.assertEqual(hourly["points"][0]["expected_s"], 3600)
+        self.assertTrue(hourly["gaps"])
+        for grain in ("day", "month"):
+            period = self.get(url+"&grain="+grain, public=True, role=None)
+            self.assertEqual(period["points"][0]["from"], CUT)
+        for query in ("site=bad", "from=1", "promql=up", "grain=year", "site=all&site=all",
+                      "from=0&to=2682000", "from=0&to=40003200&grain=month"):
+            self.get(V2+"?"+query, expected=400, public=True, role=None)

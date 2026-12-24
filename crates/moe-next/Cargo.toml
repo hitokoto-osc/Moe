@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
+prost = "0.14"
+snap = "1"
 arc-swap = "1"
 futures-util = "0.3"
 semver = { version = "1", features = ["serde"] }
@@ -15,7 +19,7 @@ hex = "0.4"
 headers = "0.4"
 hmac = "0.12"
 ipnet = { version = "2", features = ["serde"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "query", "stream"] }
 rustls = "0.23"
 schemars = "1"
 serde = { version = "1", features = ["derive", "rc"] }

@@ -24,7 +24,7 @@ const CSRF: HeaderName = HeaderName::from_static("x-csrf-token");
 const IDEMPOTENCY: HeaderName = HeaderName::from_static("idempotency-key");
 
 /// Authentication fields are singletons. Never select one of several values.
-fn single(h: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
+pub(super) fn single(h: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
     let mut values = h.get_all(name).iter();
     let value = values.next()?;
     (!value.is_empty() && values.next().is_none()).then_some(value)
@@ -82,10 +82,7 @@ impl Gateway {
     }
 }
 
-pub enum Machine {
-    Node { id: NodeId, fp: Fingerprint },
-    Central,
-}
+pub use crate::tsdb::Machine;
 impl FromRequestParts<Control> for Machine {
     type Rejection = HttpError;
     async fn from_request_parts(parts: &mut Parts, state: &Control) -> Result<Self> {

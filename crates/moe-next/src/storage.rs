@@ -1,13 +1,21 @@
+mod book;
+mod inventory;
+mod reporting;
+mod settlement;
+pub use inventory::Inventory;
+pub use reporting::RollupStore;
 mod database;
 mod observation;
 mod read;
 mod write;
 use crate::registry::{Proof, Result, model::*};
-pub use database::{Reader, open};
+pub use database::{Reader, inspect, open};
 use serde::Serialize;
 
-#[derive(sea_orm::FromQueryResult, Serialize)]
+#[derive(Serialize)]
 pub struct Mark {
+    published_generation: Option<i64>,
+    awaiting_backup: bool,
     scope: String,
     sealed_before: i64,
     generation: i64,
@@ -33,6 +41,11 @@ pub trait RegistryStore {
     async fn matches(&self, id: &NodeId, fp: &Fingerprint, now: i64) -> Result<bool>;
 }
 pub trait RegistryWriter: Send + 'static {
+    fn settle(
+        &mut self,
+        b: crate::ledger::rollup::Batch,
+        at: i64,
+    ) -> impl std::future::Future<Output = Result<crate::ledger::model::State>> + Send;
     fn observe(
         &mut self,
         obs: &crate::collector::Observation,

@@ -1,0 +1,71 @@
+groups:
+  - name: hitokoto-api
+    interval: 30s
+    rules:
+      - alert: HitokotoHigh5xxRatio
+        expr: |
+          (
+            sum by (node_id) (rate(hitokoto_http_requests_total{job="hitokoto",code_class="5xx"}[5m]))
+            / sum by (node_id) (rate(hitokoto_http_requests_total{job="hitokoto"}[5m]))
+          ) > 0.01
+          and on (node_id)
+          sum by (node_id) (rate(hitokoto_http_requests_total{job="hitokoto"}[5m])) >= 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Over 1% HTTP 5xx responses on {{ $labels.node_id }}'
+      - alert: HitokotoHighP99
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (node_id, le) (rate(hitokoto_http_request_duration_seconds_bucket{job="hitokoto"}[5m]))
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'P99 response headers exceed 500 ms on {{ $labels.node_id }}'
+      - alert: HitokotoNodeOffline
+        expr: |
+          max by (node_id) (count_over_time(process_start_time_seconds{job="hitokoto"}[24h]))
+          unless on (node_id)
+          max by (node_id) (count_over_time(process_start_time_seconds{job="hitokoto"}[2m]))
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Missing API samples from {{ $labels.node_id }}. Check the node and its write path.'
+      - alert: HitokotoFleetMissing
+        expr: absent_over_time(process_start_time_seconds{job="hitokoto"}[2m])
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'No API process samples across the fleet. Check discovery and ingestion.'
+      - alert: HitokotoBundleDrift
+        expr: |
+          scalar(max(hitokoto_bundle_updated_timestamp_seconds{job="hitokoto"}))
+          - max by (node_id) (hitokoto_bundle_updated_timestamp_seconds{job="hitokoto"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Bundle on {{ $labels.node_id }} trails the newest active timestamp'
+  - name: moe-pipeline
+    interval: 30s
+    rules:
+      - alert: MoeRemoteWriteBacklog
+        expr: sum by (instance) (vmagent_remotewrite_pending_data_bytes{job="vmagent"}) > 268435456
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Pending remote writes exceed 256 MiB on {{ $labels.instance }}'
+      - alert: MoeInfrastructureScrapeFailed
+        expr: up{job="vmagent"} == 0 or up{job="victoriametrics"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Private {{ $labels.job }} scrape failed for {{ $labels.instance }}'

@@ -46,6 +46,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - name: Validate dashboards and alert rules against the write contract
+        run: |
+          python -m pip install --only-binary=:all: -r tools/requirements-observability.txt
+          python tools/test-observability.py
       - run: python tools/test-schema.py
       - run: python -m unittest discover -s tests -v
       - name: Exercise the same suite on a disposable PostgreSQL cluster

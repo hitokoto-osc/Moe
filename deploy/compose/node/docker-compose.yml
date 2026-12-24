@@ -1,0 +1,71 @@
+name: hitokoto-node
+
+# Linux host networking lets both sidecars reach the API's loopback-only listeners.
+services:
+  hitokoto-api:
+    image: docker.io/hitokoto/api:3.1.0-telemetry
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      HITOKOTO_API_NAME: ${HITOKOTO_SERVER_ID:?Set a unique server ID}
+      HITOKOTO_SERVER__HOSTS: 127.0.0.1
+      HITOKOTO_SERVER__PORT: "8000"
+      HITOKOTO_MANAGEMENT__ENABLED: "true"
+      HITOKOTO_MANAGEMENT__PORT: "9108"
+      # Preserve the image's reporting policy unless the operator overrides it.
+      HITOKOTO_SENTRY__ENABLED:
+      HITOKOTO_SENTRY__DSN:
+      HITOKOTO_SENTRY__SAMPLE_RATE:
+      HITOKOTO_SENTRY__ENVIRONMENT: ${HITOKOTO_SENTRY__ENVIRONMENT:-production}
+      HITOKOTO_TELEMETRY__EXPORTER: ${HITOKOTO_TELEMETRY__EXPORTER:-off}
+      HITOKOTO_TELEMETRY__SAMPLE_RATE: ${HITOKOTO_TELEMETRY__SAMPLE_RATE:-0.01}
+    volumes:
+      - api-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9108/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  vmagent:
+    image: victoriametrics/vmagent:v1.122.0
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      hitokoto-api:
+        condition: service_healthy
+    volumes:
+      - ./vmagent.yml:/etc/vmagent/scrape.yml:ro
+      - ./write-relabel.yml:/etc/vmagent/write.yml:ro
+      - ./private:/run/identity:ro
+      - agent-queue:/queue
+    command:
+      - -httpListenAddr=127.0.0.1:8429
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -promscrape.noStaleMarkers
+      - -remoteWrite.url=${MOE_WRITE_URL:?Set the private HTTPS gateway URL}
+      - -remoteWrite.tlsCAFile=/run/identity/gateway-ca.pem
+      - -remoteWrite.tlsCertFile=/run/identity/node.crt
+      - -remoteWrite.tlsKeyFile=/run/identity/node.key
+      - -remoteWrite.forcePromProto
+      - -remoteWrite.relabelConfig=/etc/vmagent/write.yml
+      - -remoteWrite.maxRowsPerBlock=512
+      - -remoteWrite.tmpDataPath=/queue
+      - -remoteWrite.maxDiskUsagePerURL=2GiB
+
+  otel-collector:
+    profiles: [tracing]
+    image: otel/opentelemetry-collector-contrib:0.136.0
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      OTLP_ENDPOINT: ${OTLP_ENDPOINT:-https://traces.example.invalid}
+    command: ["--config=/etc/otelcol/config.yml"]
+    volumes:
+      - ./otel-collector.yml:/etc/otelcol/config.yml:ro
+
+volumes:
+  api-data:
+  agent-queue:

@@ -1,5 +1,7 @@
 # Moe Next
 
+**[Production deployment guide](docs/deployment.md)** · [Edge Compose](deploy/compose/node/) · [Moe Compose](deploy/compose/moe/)
+
 Moe Next is the Rust service behind Hitokoto's public status page and
 statistics APIs. It combines live node snapshots with a durable request
 ledger. The live count can fall when a node goes offline. For a permanent
@@ -84,6 +86,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 python -m pip install --only-binary=:all: -r tools/requirements-observability.txt
 python tools/test-observability.py
+python tools/test-compose.py
 python tools/test-schema.py
 python -m unittest discover -s tests -v
 ```

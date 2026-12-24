@@ -1,0 +1,109 @@
+name: moe
+
+# Dedicated Linux host. Moe always connects to its TSDB and raw reader via 127.0.0.1.
+services:
+  moe-next:
+    image: ghcr.io/hitokoto-osc/moe:2.0.0
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 60s
+    depends_on: [victoriametrics, vm-read]
+    environment:
+      MOE_NEXT_SECURITY__ORIGIN: ${ADMIN_ORIGIN:?Configure the HTTPS admin origin}
+      MOE_NEXT_SECURITY__ALLOWED_CIDR: ${NODE_CIDR:?Set the private IPv4 network}
+    volumes:
+      - moe-data:/data
+      - ./moe-next.yml:/data/config.yml:ro
+      - ./private/moe:/run/identity:ro
+      - ./publication:/run/publication:ro
+      - ./entrypoint.sh:/etc/moe/entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/etc/moe/entrypoint.sh"]
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.122.0
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - vm-data:/storage
+    command:
+      - -httpListenAddr=127.0.0.1:8428
+      - -storageDataPath=/storage
+      - -retentionPeriod=${VM_RETENTION:-90d}
+
+  vm-read:
+    image: nginx:1.30-alpine
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./vm-read.conf:/etc/nginx/nginx.conf:ro
+
+  vmagent-infra:
+    image: victoriametrics/vmagent:v1.122.0
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./vmagent-infra.yml:/etc/vmagent/scrape.yml:ro
+      - infra-queue:/queue
+    command:
+      - -httpListenAddr=127.0.0.1:8429
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -remoteWrite.url=http://127.0.0.1:8428/api/v1/write
+      - -remoteWrite.tmpDataPath=/queue
+      - -remoteWrite.maxDiskUsagePerURL=1GiB
+
+  vmalert:
+    image: victoriametrics/vmalert:v1.122.0
+    network_mode: host
+    restart: unless-stopped
+    depends_on: [vm-read]
+    volumes:
+      - ../../vmalert/rules.yml:/etc/vmalert/rules.yml:ro
+    command:
+      - -httpListenAddr=127.0.0.1:8880
+      - -rule=/etc/vmalert/rules.yml
+      - -datasource.url=http://127.0.0.1:9083
+      - -notifier.url=${ALERTMANAGER_URL:?Configure Alertmanager}
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    network_mode: host
+    restart: unless-stopped
+    depends_on: [vm-read]
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "3000"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/grafana/admin-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      VM_READ_URL: http://127.0.0.1:9082
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./private/grafana:/run/grafana:ro
+      - ../../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../grafana/dashboards:/var/lib/grafana/dashboards/hitokoto:ro
+
+  postgres:
+    profiles: [postgres]
+    image: postgres:17-trixie
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: moe
+      POSTGRES_DB: moe
+      POSTGRES_PASSWORD_FILE: /run/pg/password
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./private/postgres:/run/pg:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "moe", "-d", "moe"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  moe-data:
+  vm-data:
+  infra-queue:
+  grafana-data:
+  pg-data:

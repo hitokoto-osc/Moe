@@ -5,6 +5,7 @@ import {
     deleteNode,
     drainNode,
     editNode,
+    issueNodeCertificate,
     retireNode,
     resumeNode,
     rotateNode,
@@ -12,6 +13,8 @@ import {
     type Edit,
     type Gap,
     type Group,
+    type IssueRequest,
+    type IssuedCertificate,
     type Lifecycle,
     type Manual,
     type Mark,
@@ -44,6 +47,8 @@ export type {
     Edit,
     Gap as LedgerGap,
     Group as DiscoveryGroup,
+    IssueRequest,
+    IssuedCertificate,
     Lifecycle,
     Manual,
     Mark as Watermark,
@@ -186,6 +191,50 @@ export const weightField = z
     .max(65535, "权重最大为 65535");
 
 export const reasonField = nonEmptyTrimmed(240, "操作理由");
+
+export const validityDaysField = z
+    .number({ message: "请输入有效天数" })
+    .int("有效期必须为整数")
+    .min(1, "有效期最短 1 天")
+    .max(825, "有效期最长 825 天");
+
+export const issueFormSchema = z.object({
+    reason: reasonField,
+    validity_days: validityDaysField,
+}) satisfies z.ZodType<IssueRequest>;
+
+export async function generatePlaceholderFingerprint(): Promise<string> {
+    const entropy = new Uint8Array(32);
+    crypto.getRandomValues(entropy);
+    const digest = await crypto.subtle.digest("SHA-256", entropy);
+    return Array.from(new Uint8Array(digest), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+    ).join("");
+}
+
+/**
+ * Directly invokes the generated SDK endpoint with a single-use Idempotency-Key.
+ * Callers must never cache the returned private key in TanStack Query,
+ * localStorage, or sessionStorage, and must wipe in-memory state on close.
+ */
+export async function issueNodeCertificateOnce(
+    node: Node,
+    body: IssueRequest,
+    csrf: string,
+): Promise<IssuedCertificate> {
+    const { data } = await issueNodeCertificate({
+        path: { id: node.node_id },
+        body,
+        headers: {
+            "X-CSRF-Token": csrf,
+            "Idempotency-Key": crypto.randomUUID(),
+            "If-Match": `"${node.revision}"`,
+        },
+        cache: "no-store",
+        throwOnError: true,
+    });
+    return data;
+}
 
 export const modeSchema = z.enum([Mode.EdgePush, Mode.CentralScrape]);
 

@@ -5,6 +5,7 @@ import {
     ChevronDown,
     Clock,
     Globe,
+    KeyRound,
     Lock,
     Server,
 } from "lucide-react";
@@ -131,15 +132,21 @@ function HeartbeatIndicator({ node }: { node: NodeRow }) {
 export function NodeRowItem({
     node,
     canWrite,
+    canIssueCert,
     onAction,
+    onIssueCert,
 }: {
     node: NodeRow;
     canWrite: boolean;
+    canIssueCert: boolean;
     onAction: (node: NodeRow, action: Action) => void;
+    onIssueCert: (node: NodeRow) => void;
 }) {
     const [open, setOpen] = useState(false);
     const statusStyle = STATUS_STYLES[node.state];
     const nodeActions = ACTIONS_BY_STATUS[node.state];
+    const showIssueCert =
+        canWrite && canIssueCert && node.state !== Status.Retired;
 
     return (
         <Collapsible open={open} onOpenChange={setOpen} className="border-t">
@@ -358,43 +365,66 @@ export function NodeRowItem({
                                     />
                                 </div>
 
-                                {canWrite && nodeActions.length > 0 && (
-                                    <>
-                                        <Separator className="my-3.5" />
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            {nodeActions.map((action) => {
-                                                const isDanger =
-                                                    action === Action.Retire ||
-                                                    action === Action.Delete;
-                                                const isPrimary =
-                                                    action === Action.Approve ||
-                                                    action === Action.Resume;
-                                                return (
+                                {canWrite &&
+                                    (nodeActions.length > 0 ||
+                                        showIssueCert) && (
+                                        <>
+                                            <Separator className="my-3.5" />
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                {showIssueCert && (
                                                     <Button
-                                                        key={action}
                                                         type="button"
                                                         size="sm"
-                                                        variant={
-                                                            isPrimary
-                                                                ? "default"
-                                                                : isDanger
-                                                                  ? "destructive"
-                                                                  : "outline"
-                                                        }
+                                                        variant="secondary"
                                                         onClick={() =>
-                                                            onAction(
-                                                                node,
-                                                                action,
-                                                            )
+                                                            onIssueCert(node)
                                                         }
                                                     >
-                                                        {ACTION_TITLES[action]}
+                                                        <KeyRound className="size-3.5" />
+                                                        签发 / 轮换证书
                                                     </Button>
-                                                );
-                                            })}
-                                        </div>
-                                    </>
-                                )}
+                                                )}
+                                                {nodeActions.map((action) => {
+                                                    const isDanger =
+                                                        action ===
+                                                            Action.Retire ||
+                                                        action ===
+                                                            Action.Delete;
+                                                    const isPrimary =
+                                                        action ===
+                                                            Action.Approve ||
+                                                        action ===
+                                                            Action.Resume;
+                                                    return (
+                                                        <Button
+                                                            key={action}
+                                                            type="button"
+                                                            size="sm"
+                                                            variant={
+                                                                isPrimary
+                                                                    ? "default"
+                                                                    : isDanger
+                                                                      ? "destructive"
+                                                                      : "outline"
+                                                            }
+                                                            onClick={() =>
+                                                                onAction(
+                                                                    node,
+                                                                    action,
+                                                                )
+                                                            }
+                                                        >
+                                                            {
+                                                                ACTION_TITLES[
+                                                                    action
+                                                                ]
+                                                            }
+                                                        </Button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </>
+                                    )}
                             </div>
                         </motion.div>
                     </CollapsibleContent>

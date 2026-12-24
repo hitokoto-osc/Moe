@@ -1,7 +1,13 @@
 import { useRef } from "react";
 import { useForm } from "@tanstack/react-form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AlertTriangle, Loader2, ShieldAlert } from "lucide-react";
+import {
+    AlertCircle,
+    AlertTriangle,
+    KeyRound,
+    Loader2,
+    ShieldAlert,
+} from "lucide-react";
 import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -37,6 +43,7 @@ import {
     commit,
     createFormSchema,
     editFormSchema,
+    generatePlaceholderFingerprint,
     listGapsQueryKey,
     listNodesQueryKey,
     listTargetsQueryKey,
@@ -129,6 +136,7 @@ function DialogActionFooter({
 
 interface InnerFormProps {
     node?: NodeRow;
+    caIssuerEnabled?: boolean;
     busy: boolean;
     errorMessage: string;
     onCancel: () => void;
@@ -136,6 +144,7 @@ interface InnerFormProps {
 }
 
 function CreateNodeForm({
+    caIssuerEnabled = false,
     busy,
     errorMessage,
     onCancel,
@@ -328,13 +337,42 @@ function CreateNodeForm({
                                 data-invalid={invalid}
                                 className="sm:col-span-2"
                             >
-                                <div className="flex items-center justify-between">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
                                     <FieldLabel htmlFor="create-auth-fp">
                                         证书指纹 · SHA-256
                                     </FieldLabel>
-                                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                                        {field.state.value.trim().length} / 64
-                                    </span>
+                                    <div className="flex items-center gap-2">
+                                        {caIssuerEnabled && (
+                                            <Button
+                                                type="button"
+                                                size="xs"
+                                                variant="outline"
+                                                onClick={() => {
+                                                    void generatePlaceholderFingerprint()
+                                                        .then((fp) => {
+                                                            field.handleChange(
+                                                                fp,
+                                                            );
+                                                            toast.success(
+                                                                "已生成临时占位指纹",
+                                                            );
+                                                        })
+                                                        .catch(() => {
+                                                            toast.error(
+                                                                "当前环境无法生成随机指纹",
+                                                            );
+                                                        });
+                                                }}
+                                            >
+                                                <KeyRound className="size-3" />
+                                                生成临时占位指纹
+                                            </Button>
+                                        )}
+                                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                            {field.state.value.trim().length} /
+                                            64
+                                        </span>
+                                    </div>
                                 </div>
                                 <Input
                                     id="create-auth-fp"
@@ -348,6 +386,12 @@ function CreateNodeForm({
                                         field.handleChange(e.target.value)
                                     }
                                 />
+                                {caIssuerEnabled && (
+                                    <FieldDescription>
+                                        新建节点尚无证书时，可先生成临时占位指纹；创建后点「签发
+                                        / 轮换证书」即可自动替换为真实指纹。
+                                    </FieldDescription>
+                                )}
                                 {invalid && <FieldError errors={errs} />}
                             </Field>
                         );
@@ -1134,10 +1178,12 @@ function ReasonNodeForm({
 
 export function NodeMutationDialog({
     selection,
+    caIssuerEnabled,
     csrf,
     onClose,
 }: {
     selection: Selection;
+    caIssuerEnabled: boolean;
     csrf: string;
     onClose: () => void;
 }) {
@@ -1189,6 +1235,7 @@ export function NodeMutationDialog({
 
     const sharedProps: InnerFormProps = {
         node,
+        caIssuerEnabled,
         busy: mutation.isPending,
         errorMessage,
         onCancel: onClose,

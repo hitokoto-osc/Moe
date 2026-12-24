@@ -5,11 +5,6 @@ import {
     deleteNode,
     drainNode,
     editNode,
-    getSession,
-    listGaps,
-    listNodes,
-    listTargets,
-    listWatermarks,
     retireNode,
     resumeNode,
     rotateNode,
@@ -92,7 +87,6 @@ export enum Action {
     Retire = "retire",
 }
 
-export const mode = z.enum([Mode.EdgePush, Mode.CentralScrape]);
 export const states: readonly Status[] = [
     Status.Active,
     Status.Pending,
@@ -139,6 +133,107 @@ client.interceptors.error.use((error, response) => {
     return new Error("网络连接异常，请检查控制面连接。");
 });
 
+const IDENTIFIER_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const INSTANCE_ID_RE = /^[a-f0-9]{32}$/;
+const FINGERPRINT_RE = /^[a-f0-9]{64}$/;
+const IPV4_PORT_RE =
+    /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d):(?:[1-9]\d{0,4})$/;
+
+function isValidSocketAddrV4(value: string): boolean {
+    if (!IPV4_PORT_RE.test(value)) return false;
+    const port = Number(value.split(":")[1]);
+    return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+const nonEmptyTrimmed = (max: number, label: string) =>
+    z
+        .string()
+        .trim()
+        .min(1, `请填写${label}`)
+        .max(max, `${label}最多 ${max} 个字符`);
+
+export const identifierField = (label: string) =>
+    z
+        .string()
+        .trim()
+        .min(1, `请填写${label}`)
+        .pipe(
+            z
+                .string()
+                .max(64, `${label}最多 64 个字符`)
+                .regex(IDENTIFIER_RE, `${label}仅支持字母、数字及 . _ -`),
+        );
+
+export const instanceIdField = z
+    .string()
+    .trim()
+    .regex(INSTANCE_ID_RE, "实例 ID 需为 32 位小写十六进制");
+
+export const fingerprintField = z
+    .string()
+    .trim()
+    .regex(FINGERPRINT_RE, "证书指纹需为 64 位小写十六进制 SHA-256");
+
+export const snapshotAddrField = z
+    .string()
+    .trim()
+    .refine(isValidSocketAddrV4, "请输入合法的 IPv4:端口（如 10.24.0.1:9443）");
+
+export const weightField = z
+    .number({ message: "请输入有效数字" })
+    .int("权重必须为整数")
+    .min(1, "权重最小为 1")
+    .max(65535, "权重最大为 65535");
+
+export const reasonField = nonEmptyTrimmed(240, "操作理由");
+
+export const modeSchema = z.enum([Mode.EdgePush, Mode.CentralScrape]);
+
+export const createFormSchema = z.object({
+    node_id: identifierField("节点 ID"),
+    server_id: identifierField("服务 ID"),
+    source_id: identifierField("历史来源"),
+    snapshot_addr: snapshotAddrField,
+    instance_id: instanceIdField,
+    auth_fp: fingerprintField,
+    name: nonEmptyTrimmed(96, "名称"),
+    region: nonEmptyTrimmed(96, "区域"),
+    mode: modeSchema,
+    weight: weightField,
+    public: z.boolean(),
+    reason: reasonField,
+}) satisfies z.ZodType<Manual>;
+
+export const editFormSchema = z.object({
+    name: nonEmptyTrimmed(96, "名称"),
+    region: nonEmptyTrimmed(96, "区域"),
+    weight: weightField,
+    public: z.boolean(),
+    reason: reasonField,
+}) satisfies z.ZodType<Edit>;
+
+export const rotateFormSchema = z.object({
+    auth_fp: fingerprintField,
+    reason: reasonField,
+}) satisfies z.ZodType<Rotation>;
+
+export const approveFormSchema = z.object({
+    source_verified: z.boolean().refine((v) => v, "请先核对历史来源与数据目录"),
+    reason: reasonField,
+}) satisfies z.ZodType<Approval>;
+
+export const retireFormSchema = z.object({
+    traffic_stopped: z
+        .boolean()
+        .refine((v) => v, "请确认负载均衡已停止分发流量"),
+    tail_confirmed: z.boolean().refine((v) => v, "请确认尾批样本已入库"),
+    reason: reasonField,
+}) satisfies z.ZodType<Retirement>;
+
+export const reasonFormSchema = z.object({
+    reason: reasonField,
+}) satisfies z.ZodType<Note>;
+
 export type Mutation =
     | { action: Action.Create; data: Manual }
     | { action: Action.Edit; data: Edit }
@@ -146,30 +241,6 @@ export type Mutation =
     | { action: Action.Retire; data: Retirement }
     | { action: Action.Rotate; data: Rotation }
     | { action: Action.Delete | Action.Drain | Action.Resume; data: Note };
-
-export async function inspect() {
-    const [userRes, nodesRes, marksRes, gapsRes] = await Promise.all([
-        getSession({ throwOnError: true }),
-        listNodes({ throwOnError: true }),
-        listWatermarks({ throwOnError: true }),
-        listGaps({ throwOnError: true }),
-    ]);
-    return {
-        user: userRes.data,
-        nodes: nodesRes.data,
-        marks: marksRes.data,
-        gaps: gapsRes.data,
-    };
-}
-export type Inventory = Awaited<ReturnType<typeof inspect>>;
-
-export async function preview(id: string): Promise<Group[]> {
-    const { data } = await listTargets({
-        ...(id ? { query: { node_id: id } } : {}),
-        throwOnError: true,
-    });
-    return data;
-}
 
 export async function commit(
     change: Mutation,

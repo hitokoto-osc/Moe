@@ -3,7 +3,7 @@ name: hitokoto-node
 # Linux host networking lets both sidecars reach the API's loopback-only listeners.
 services:
   hitokoto-api:
-    image: docker.io/hitokoto/api:3.1.0
+    image: docker.io/hitokoto/api:3.1.0-telemetry
     network_mode: host
     restart: unless-stopped
     stop_grace_period: 45s
@@ -14,6 +14,7 @@ services:
       HITOKOTO_MANAGEMENT__ENABLED: "true"
       HITOKOTO_MANAGEMENT__PORT: "9108"
       # Preserve the image's reporting policy unless the operator overrides it.
+      HITOKOTO_SENTRY__ENABLED:
       HITOKOTO_SENTRY__DSN:
       HITOKOTO_SENTRY__SAMPLE_RATE:
       HITOKOTO_SENTRY__ENVIRONMENT: ${HITOKOTO_SENTRY__ENVIRONMENT:-production}

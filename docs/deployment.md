@@ -133,7 +133,14 @@ A new center can serve health and the status shell while v1 reports code
 
 ## 3. Prepare an edge node
 
-From `deploy/compose/node`, copy `.env.example` to `.env`. Set a stable
+The node uses `docker.io/hitokoto/api:3.1.0-telemetry` for metrics,
+Sentry and optional OTLP tracing. The standard `3.1.0` image supports
+metrics and Sentry only. Both images report errors to the built-in Sentry
+project by default. OTLP tracing stays off until explicitly enabled.
+
+From `deploy/compose/node`, copy `.env.example` to `.env`. **Before the first
+start**, set `HITOKOTO_SENTRY__ENABLED=false` or `HITOKOTO_SENTRY__DSN=""`
+if you want to disable error reporting. Set a stable
 `HITOKOTO_SERVER_ID` and a private `MOE_WRITE_URL` ending in
 `/internal/write`. Compose maps the ID to `HITOKOTO_API_NAME`, which
 supplies the API's `server_id`. Install `private/node.crt` (leaf first),
@@ -228,12 +235,12 @@ approval state and the latest heartbeat in the admin console.
 
 ### Configure Sentry and OTLP tracing
 
-The template sets `HITOKOTO_SENTRY__ENVIRONMENT=production` and inherits
-the image's Sentry default. To disable error reporting before startup,
-uncomment `HITOKOTO_SENTRY__SAMPLE_RATE=0` or set an explicitly empty
-`HITOKOTO_SENTRY__DSN=` in the node's `.env`. To use your own project,
-inject its HTTPS DSN as `HITOKOTO_SENTRY__DSN` and remove any zero sample
-rate. Recreate the API with `docker compose up -d hitokoto-api`.
+The template sets `HITOKOTO_SENTRY__ENVIRONMENT=production`. Leaving
+`HITOKOTO_SENTRY__DSN` unset selects the built-in project. An explicitly
+empty value disables reporting. To use your own project, inject its
+HTTPS DSN, remove any `HITOKOTO_SENTRY__ENABLED=false` override and check
+that `HITOKOTO_SENTRY__SAMPLE_RATE` is nonzero. Recreate the API with
+`docker compose up -d hitokoto-api` after changing these settings.
 
 Tracing is off by default. To enable it, set
 `HITOKOTO_TELEMETRY__EXPORTER=otlp`, choose a sample rate such as

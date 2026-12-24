@@ -7,12 +7,7 @@ use rustls::{
     RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer, server::WebPkiClientVerifier,
 };
 use sha2::{Digest, Sha256};
-use std::{
-    error::Error,
-    io::Write,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{error::Error, io::Write, net::Ipv4Addr, sync::Arc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -27,8 +22,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let ca_key = KeyPair::generate()?;
     let ca = ca_params.self_signed(&ca_key)?;
     let issuer = Issuer::new(ca_params, ca_key);
-    let key = KeyPair::generate()?;
-    let leaf = CertificateParams::new(vec!["127.0.0.1".into()])?.signed_by(&key, &issuer)?;
     let client_key = KeyPair::generate()?;
     let client =
         CertificateParams::new(vec!["control.invalid".into()])?.signed_by(&client_key, &issuer)?;
@@ -41,45 +34,72 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier =
         WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
-    let server = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(
-            vec![leaf.der().clone()],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )?;
-    let accept = TlsAcceptor::from(Arc::new(server));
-    let listener = TcpListener::bind("127.0.0.1:9443").await?;
-    println!("{}", hex::encode(Sha256::digest(leaf.der())));
-    std::io::stdout().flush()?;
-    tokio::spawn(async move {
-        while let Ok((s, _)) = listener.accept().await {
-            let Ok(mut tls) = accept.accept(s).await else {
-                continue;
-            };
-            let mut buf = [0; 4096];
-            if tls.read(&mut buf).await.is_err() || !buf.starts_with(b"GET /snapshot ") {
-                continue;
+    let mut addresses = vec![Ipv4Addr::LOCALHOST];
+    if std::path::Path::new("multiple").exists() {
+        addresses.push(Ipv4Addr::new(127, 0, 0, 2));
+    }
+    for address in addresses {
+        let key = KeyPair::generate()?;
+        let leaf = CertificateParams::new(vec![address.to_string()])?.signed_by(&key, &issuer)?;
+        let server = ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()?
+            .with_client_cert_verifier(verifier.clone())
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )?;
+        let accept = TlsAcceptor::from(Arc::new(server));
+        let listener = TcpListener::bind((address, 9443)).await?;
+        println!("{}", hex::encode(Sha256::digest(leaf.der())));
+        std::io::stdout().flush()?;
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let accept = accept.clone();
+                tokio::spawn(async move {
+                    let _ = serve(accept, stream, address).await;
+                });
             }
-            let t = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let pending = std::path::Path::new("pending").exists();
-            let body = format!(
-                r#"{{"schema_version":1,"server_id":"tw01","pending_import":{pending},
-                "sample":{{"instance_id":"0123456789abcdef0123456789abcdef","generation":1,
-                "sample_seq":4,"sampled_at_s":{t},"pending_import":false,"lifetime":{{"all":42}}}},
-                "durable":{{"generation":1,"through_sample_seq":3,"last_second":{t}}}}}"#
-            );
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = tls.write_all(response.as_bytes()).await;
-            let _ = tls.shutdown().await;
-        }
-    });
+        });
+    }
     run(settings, probe).await?;
     Ok(())
+}
+
+async fn serve(
+    accept: TlsAcceptor,
+    stream: tokio::net::TcpStream,
+    address: Ipv4Addr,
+) -> std::io::Result<()> {
+    let mut tls = accept.accept(stream).await?;
+    let mut buf = [0; 4096];
+    let read = tls.read(&mut buf).await?;
+    if !buf[..read].starts_with(b"GET /snapshot ") {
+        return Ok(());
+    }
+    let file = |ext: &str| std::path::PathBuf::from(format!("{address}.{ext}"));
+    let body = tokio::fs::read(file("json")).await?;
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    tls.write_all(headers.as_bytes()).await?;
+    if file("stall").exists() {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    }
+    if file("barrier").exists() {
+        tokio::fs::write(file("ready"), []).await?;
+        let other = if address == Ipv4Addr::LOCALHOST {
+            "127.0.0.2.ready"
+        } else {
+            "127.0.0.1.ready"
+        };
+        for _ in 0..150 {
+            if std::path::Path::new(other).exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    tls.write_all(&body).await?;
+    tls.shutdown().await
 }

@@ -7,7 +7,7 @@ mod service;
 
 pub use discovery::{Group, targets};
 pub use probe::{Probe, Proof};
-pub use service::{Registry, writer};
+pub use service::{Registry, now, writer};
 
 use model::Revision;
 use snafu::Snafu;

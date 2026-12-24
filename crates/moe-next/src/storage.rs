@@ -1,4 +1,5 @@
 mod database;
+mod observation;
 mod read;
 mod write;
 use crate::registry::{Proof, Result, model::*};
@@ -32,6 +33,10 @@ pub trait RegistryStore {
     async fn matches(&self, id: &NodeId, fp: &Fingerprint, now: i64) -> Result<bool>;
 }
 pub trait RegistryWriter: Send + 'static {
+    fn observe(
+        &mut self,
+        obs: &crate::collector::Observation,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
     fn execute(
         &mut self,
         c: &Command,

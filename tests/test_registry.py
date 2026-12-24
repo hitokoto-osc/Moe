@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/debug"
@@ -33,7 +34,38 @@ def port():
         return sock.getsockname()[1]
 
 
+CAPTURE = ROOT / "tests/fixtures/fc4e981"
+STAT = "/v1/statistic"
+HOUR = int(time.time()) // 3600 * 3600
+
+
+def snapshot(peer=1, pending=False):
+    base = json.loads((CAPTURE / "inputs.json").read_text())[peer - 1]
+    now = int(time.time())
+    hour = HOUR
+    instance = INSTANCE if peer == 1 else INSTANCE[::-1]
+
+    def sample(generation, seq, at):
+        counts = dict(all=1000, sites={"v1.hitokoto.cn": 998, "other": 2})
+        return dict(instance_id=instance, generation=generation, sample_seq=seq, sampled_at_s=at,
+                    lifetime=counts, process=counts, pending_import=False)
+
+    anchors = []
+    for i in range(12):
+        # Eleven anchors share a historical batch. A restart reset the sequence.
+        if i < 11:
+            receipt = dict(generation=1, sequence=70, through_sample_seq=90, last_second=hour-3600)
+        else:
+            receipt = dict(generation=2, sequence=1, through_sample_seq=1, last_second=hour)
+        anchors.append(dict(sample(receipt["generation"], 80+i if i < 11 else 1,
+                                   hour-(11-i)*3600), durable=receipt))
+    return dict(base, schema_version=1, pending_import=pending, system_sampled_at_s=now,
+                sample=sample(2, 4, now), anchors=anchors,
+                durable=dict(generation=2, sequence=2, through_sample_seq=3, last_second=now))
+
+
 class Process(unittest.TestCase):
+    multiple = False
     fixture = False
     postgres = None
 
@@ -50,10 +82,21 @@ class Process(unittest.TestCase):
         self.fp = secrets.token_hex(32)
         self.addr = "127.0.0.1:9443" if self.fixture else "10.24.0.1:9443"
         sample = (ROOT / "crates/moe-next/config.example.yml").read_text(encoding="utf-8")
+        if self.fixture:
+            self.write_snapshot(1, snapshot())
+        if self.multiple:
+            (self.dir / "multiple").touch()
+            self.write_snapshot(2, snapshot(2))
+            sample = sample.replace("additional_cidrs: []", "additional_cidrs: [127.0.0.2/32]")
         (self.dir / "config.yml").write_text(sample, encoding="utf-8")
         self.start()
         self.addCleanup(self.stop)
         self.csrf = self.get(ADMIN + "/session")["csrf_token"]
+
+    def write_snapshot(self, peer, payload):
+        tmp = self.dir / "next.json"
+        tmp.write_text(json.dumps(payload))
+        tmp.replace(self.dir / f"127.0.0.{peer}.json")
 
     def start(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
@@ -75,6 +118,8 @@ class Process(unittest.TestCase):
                 self.get("/healthz", public=True)
                 if self.fixture:
                     self.fp = self.proc.stdout.readline().decode().strip()
+                if self.multiple:
+                    self.fp2 = self.proc.stdout.readline().decode().strip()
                 return
             except OSError:
                 time.sleep(.03)
@@ -161,13 +206,14 @@ class Process(unittest.TestCase):
 class Registry(Process):
     def test_migration_roundtrip(self):
         self.stop()
-        self.migrate("up", 2)
-        self.migrate("up", 2)
+        self.migrate("up", 3)
+        self.migrate("up", 3)
+        self.migrate("down", 2)
         self.migrate("down", 1)
         self.migrate("down", 0)
-        self.migrate("up", 2)
+        self.migrate("up", 3)
         self.start()
-        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(2,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(3,)])
         if not self.postgres:
             tables = self.sql("PRAGMA table_list")
             self.assertEqual(sum(row[-1] for row in tables), 12)
@@ -215,6 +261,7 @@ class Registry(Process):
             return
         # Exercise upgrade of an existing v1 database with more than one replay window.
         self.stop()
+        self.migrate("down", 2)
         self.migrate("down", 1)
         self.sql("DROP TABLE seaql_migrations")
         self.sql("PRAGMA user_version = 1")
@@ -222,7 +269,7 @@ class Registry(Process):
                  "action,reason,before_revision,after_revision,receipt,committed_at "
                  "FROM command_log WHERE action='heartbeat'")
         self.start()
-        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(2,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(3,)])
         self.assertEqual(self.sql("SELECT action,count(*) FROM command_log GROUP BY action ORDER BY action"),
                          [("create", 1), ("heartbeat", 32)])
         self.assertEqual(self.get(NODES + "/n01")["revision"], 1)
@@ -361,9 +408,9 @@ class Preflight(Process):
         url = NODES + "/n01"
         approval = dict(reason="verified provenance", source_verified=True)
         self.change(url + "/approve", 1, dict(approval, source_verified=False), expected=409)
-        (self.dir / "pending").touch()
+        self.write_snapshot(1, snapshot(pending=True))
         self.change(url + "/approve", 1, approval, expected=409)
-        (self.dir / "pending").unlink()
+        self.write_snapshot(1, snapshot())
         self.change(url + "/approve", 1, approval, key="approval")
         self.sql("UPDATE node_status_cache SET heartbeat_at=0")
         self.assertTrue(self.get(url)["offline"])
@@ -393,3 +440,118 @@ class Preflight(Process):
 
     def test_central(self):
         self.exercise("central_scrape")
+
+
+class Collection(Process):
+    fixture = multiple = True
+
+    def recorded(self, case, path=STAT):
+        expected = json.loads((CAPTURE / "responses.json").read_text())[case]
+        conn = http.client.HTTPConnection("127.0.0.1", self.public, timeout=3)
+        try:
+            headers = {"Origin": ORIGIN}
+            if case == "preflight":
+                headers.update({"Access-Control-Request-Method": "GET",
+                                "Access-Control-Request-Headers": "Content-Type"})
+            conn.request("OPTIONS" if case == "preflight" else "GET", path, headers=headers)
+            response = conn.getresponse()
+            raw = response.read()
+            self.assertEqual(response.status, expected["status"])
+            for name, values in expected["headers"].items():
+                if name not in ("Date", "Content-Length", "X-Request-Id"):
+                    self.assertEqual(response.getheader(name), values[0], name)
+            rid = response.getheader("X-Request-Id")
+            self.assertEqual(uuid.UUID(rid).version, 4)
+            if case == "preflight":
+                self.assertIsNone(response.getheader("Content-Type"))
+                self.assertEqual(raw, b"")
+                return
+            body = json.loads(raw)
+            want = expected["body"]
+            self.assertLess(abs(body["ts"] - time.time()*1000), 3000)
+            want.update(ts=body["ts"], request_id=rid)
+            data = body["data"]
+            if case == "root":
+                build = data["build_info"]
+                self.assertEqual(build.keys(), want["data"]["build_info"].keys())
+                self.assertEqual(build["generated_by"], "rustc")
+                want["data"]["build_info"] = build
+            elif "last_updated" in want["data"]:
+                self.assertLessEqual(data["last_updated"], body["ts"])
+                want["data"]["last_updated"] = data["last_updated"]
+                want["data"]["down_server"].sort(key=lambda item: item["id"], reverse=True)
+                for actual, old in zip(data["down_server"], want["data"]["down_server"]):
+                    self.assertLess(abs(actual["start_timestamp"] - time.time()*1000), 60000)
+                    old["start_timestamp"] = actual["start_timestamp"]
+            self.assertEqual(body, want)
+            return data
+        finally:
+            conn.close()
+
+    def next_round(self, last=0):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            data = self.get(STAT, public=True, role=None)["data"]
+            if data.get("last_updated", 0) > last:
+                return data["last_updated"]
+            time.sleep(.1)
+        self.fail("no fresh snapshot")
+
+    def test_public_compatibility_and_archive(self):
+        self.recorded("root", "/")
+        self.recorded("ping", "/v1/ping")
+        self.recorded("preflight")
+        self.recorded("miss")
+        self.change(NODES, 0, self.manual(name="Taipei"))
+        self.change(NODES, 0, dict(self.enrollment(node_id="n02", server_id="hk02", name="Hong Kong",
+                    instance_id=INSTANCE[::-1], source_id="disk-02", snapshot_addr="127.0.0.2:9443"),
+                    auth_fp=self.fp2))
+        for node in ("n02", "n01"):
+            self.change(f"{NODES}/{node}/approve", 1, dict(reason="approved", source_verified=True))
+        second = NODES + "/n02"
+        self.change(second + "/drain", 2, dict(reason="maintenance"))
+        # Both TLS handlers must enter the barrier within the one-second deadline.
+        for peer in (1, 2):
+            (self.dir / f"127.0.0.{peer}.barrier").touch()
+        last = self.next_round()
+        self.recorded("online")
+        self.assertEqual(self.get(STAT, public=True, role=None)["data"]["last_updated"], last)
+        self.assertEqual(self.sql("SELECT generation, receipt_sequence, count(*) FROM anchor_evidence "
+                                  "GROUP BY generation, receipt_sequence ORDER BY generation"),
+                         [(1, 70, 22), (2, 1, 2)])
+        self.assertEqual(self.sql("SELECT count(*) FROM anchor_receipts"), [(4,)])
+        stall = self.dir / "127.0.0.2.stall"
+        stall.touch()
+        last = self.next_round(last)
+        since = self.recorded("partial")["down_server"][0]["start_timestamp"]
+        self.assertEqual(self.get(second)["last_error"], "timeout")
+        self.assertEqual(self.get(second)["down_since"] * 1000, since)
+        stall.unlink()
+        (self.dir / "127.0.0.1.json").unlink()
+        (self.dir / "127.0.0.2.json").unlink()
+        last = self.next_round(last)
+        self.assertEqual(self.recorded("down")["down_server"][1]["start_timestamp"], since)
+        self.assertEqual(self.get(second)["last_error"], "transport")
+        # Changed confirmed content cannot overwrite the first evidence.
+        bad = snapshot(2)
+        bad["anchors"][0]["process"] = dict(all=0, sites={"v1.hitokoto.cn": 0, "other": 0})
+        self.write_snapshot(1, snapshot())
+        self.write_snapshot(2, bad)
+        last = self.next_round(last)
+        self.recorded("partial")
+        self.assertEqual(self.get(second)["last_error"], "evidence_conflict")
+        self.write_snapshot(2, snapshot(2))
+        last = self.next_round(last)
+        self.recorded("online")
+        self.assertIsNone(self.get(second)["down_since"])
+        self.assertIsNone(self.get(second)["last_error"])
+        self.assertEqual(self.sql("SELECT count(*) FROM anchor_evidence"), [(24,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM anchor_receipts"), [(4,)])
+        self.change(second, 3, dict(reason="private", weight=1, region="HK", name="Hong Kong",
+                                    public=False), method="PATCH")
+        self.recorded("miss")
+        self.next_round(last)
+        private = self.get(STAT, public=True, role=None)["data"]
+        self.assertEqual(private["children"], ["tw01"])
+        self.assertEqual(private["down_server"], [])
+        self.assertEqual(private["requests"]["all"]["total"], 1000)

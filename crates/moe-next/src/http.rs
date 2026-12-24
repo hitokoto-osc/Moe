@@ -1,6 +1,7 @@
 mod admin;
 mod auth;
 mod error;
+mod public_v1;
 mod sd;
 mod webui;
 use crate::registry::{
@@ -40,15 +41,12 @@ struct Health {
 async fn placeholder() -> Error {
     Error::Unavailable
 }
-pub fn public() -> Router {
-    Router::new()
+pub fn public(view: crate::collector::View) -> Router {
+    public_v1::routes(view)
         .route(
             "/healthz",
             get(|| async { TypedResponse::ok(Health { status: "ok" }) }),
         )
-        .route("/", get(placeholder))
-        .route("/v1/statistic", get(placeholder))
-        .route("/v1/ping", get(placeholder))
         .route("/v2/statistic", get(placeholder))
 }
 async fn headers(req: Request, next: Next) -> Response {

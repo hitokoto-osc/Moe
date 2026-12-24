@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod bootstrap;
+mod collector;
 mod http;
 mod logging;
 pub use bootstrap::run;

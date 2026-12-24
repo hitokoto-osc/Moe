@@ -245,6 +245,8 @@ pub struct Node {
     pub heartbeat_at: Option<i64>,
     pub version: Option<String>,
     pub last_ok: Option<i64>,
+    pub down_since: Option<i64>,
+    pub last_error: Option<entity::PollError>,
     pub durable_at: Option<i64>,
     pub offline: bool,
 }
@@ -284,6 +286,8 @@ impl Node {
             heartbeat_at: None,
             version: None,
             last_ok: None,
+            down_since: None,
+            last_error: None,
             durable_at: None,
             offline: false,
         }

@@ -16,6 +16,9 @@ use sea_orm::{
 };
 
 impl RegistryWriter for Writer {
+    async fn observe(&mut self, obs: &crate::collector::Observation) -> Result<()> {
+        observation::record(self, obs).await
+    }
     async fn execute(&mut self, c: &Command, proof: Option<Proof>, now: i64) -> Result<Receipt> {
         let backend = self.0.get_database_backend();
         let tx = self.0.begin_with_options(write_options(backend)).await?;

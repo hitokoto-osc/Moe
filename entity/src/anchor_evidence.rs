@@ -15,6 +15,7 @@ pub struct Model {
     pub lifetime: String,
     pub process: String,
     pub evidence_hash: String,
+    pub receipt_sequence: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

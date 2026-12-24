@@ -96,6 +96,9 @@ pub struct Security {
     pub origin: AdminOrigin,
     #[schemars(with = "String")]
     pub allowed_cidr: Ipv4Net,
+    #[serde(default)]
+    #[schemars(with = "Vec<String>")]
+    pub additional_cidrs: Vec<Ipv4Net>,
     pub probe_ca: Option<PathBuf>,
     #[schemars(with = "Option<String>")]
     pub central_fingerprint: Option<Fingerprint>,

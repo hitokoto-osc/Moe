@@ -50,7 +50,7 @@ const actions: Record<Status, Action[]> = {
     ],
     [Status.Retired]: [],
 };
-const date = (n: number | null) =>
+const date = (n: number | null | undefined) =>
     n
         ? new Date(1000 * n).toLocaleString("zh-CN", { hour12: false })
         : "暂无记录";

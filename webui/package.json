@@ -3,11 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.34.10",
   "scripts": {
+    "dev": "vite dev",
     "build": "vite build",
+    "codegen": "openapi-ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.9",
     "@tanstack/react-router": "^1.150.0",
     "@tanstack/react-start": "^1.150.0",
     "class-variance-authority": "^0.7.1",
@@ -20,6 +24,7 @@
     "zod": "^4.3.0"
   },
   "devDependencies": {
+    "@hey-api/openapi-ts": "^0.99.0",
     "@tailwindcss/vite": "^4.2.0",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",

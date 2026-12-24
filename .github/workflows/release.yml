@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/hitokoto-osc/moe
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: check
+        name: Check the release version
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, tomllib
+          root = pathlib.Path("crates/moe-next")
+          version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
+          if os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF_NAME"] != f"v{version}":
+              raise SystemExit(f"Expected tag v{version}")
+          for api in ("admin", "public"):
+              if json.loads((root / f"{api}.openapi.json").read_bytes())["info"]["version"] != version:
+                  raise SystemExit(f"Stale {api} API version")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"version={version}", file=out)
+          PY
+
+  linux:
+    needs: version
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            suffix: linux-x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            suffix: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the native image without registry credentials
+        run: docker buildx build --platform linux/${{ matrix.arch }} --load -t moe:local .
+      - name: Extract and verify the native release binary
+        run: |
+          mkdir -p out
+          binary=out/moe-next-${{ matrix.suffix }}
+          container=$(docker create moe:local)
+          docker cp "$container:/usr/local/bin/moe-next" "$binary"
+          docker rm -v "$container"
+          docker run --rm -v "$PWD/crates/moe-next/config.example.yml:/data/config.yml:ro" moe:local --check-config
+          docker run --rm moe:local --print-openapi | diff -u crates/moe-next/admin.openapi.json -
+          docker run --rm moe:local --print-public-openapi | diff -u crates/moe-next/public.openapi.json -
+          export MOE_NEXT_GATEWAY_KEY="$(openssl rand -hex 32)"
+          docker run -d --name smoke -e MOE_NEXT_GATEWAY_KEY \
+            -v "$PWD/crates/moe-next/config.example.yml:/data/config.yml:ro" moe:local
+          trap 'docker rm -fv smoke' EXIT
+          docker exec smoke curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
+          docker exec smoke curl -fsS http://127.0.0.1:8080/status/ | grep -q '/status/assets/'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moe-next-${{ matrix.suffix }}
+          path: out/
+          if-no-files-found: error
+      - uses: docker/login-action@v4
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the verified build by digest
+        if: github.event_name == 'push'
+        run: |
+          docker buildx build --platform linux/${{ matrix.arch }} \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file metadata.json .
+          jq -er '."containerimage.digest"' metadata.json > ${{ matrix.arch }}.digest
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.digest
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.10
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: pnpm --dir webui install --frozen-lockfile
+      - run: pnpm --dir webui run build
+      - run: pnpm --dir status-ui install --frozen-lockfile
+      - run: pnpm --dir status-ui run build
+      - run: cargo build --release --locked --bin moe-next
+      - run: Copy-Item target/release/moe-next.exe moe-next-windows-x64.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moe-next-windows-x64
+          path: moe-next-windows-x64.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [version, linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: moe-next-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - name: Assemble release assets
+        run: |
+          cp crates/moe-next/config.{schema.json,example.yml} release/
+          cd release
+          sha256sum moe-next-linux-{x64,arm64} moe-next-windows-x64.exe \
+            config.schema.json config.example.yml > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the multi-platform image
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" \
+            "$IMAGE@$(cat digests/amd64.digest)" "$IMAGE@$(cat digests/arm64.digest)"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Moe Next $GITHUB_REF_NAME" release/*

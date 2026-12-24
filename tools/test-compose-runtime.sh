@@ -64,10 +64,13 @@ check_routes() {
   test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/admin/ui)" = 401
   curl --retry 30 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3000/api/health
   compose exec -T moe-next curl -fsS http://victoriametrics:8428/health
-  if [ -n "$(compose port victoriametrics 8428 2>/dev/null || true)" ]; then
-    echo 'VictoriaMetrics port 8428 must not be published to the host' >&2
-    exit 1
-  fi
+  for internal_svc in victoriametrics vmagent-infra vmalert; do
+    bindings=$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$(compose ps -q "$internal_svc")")
+    if [ "$bindings" != "0" ]; then
+      echo "Internal service $internal_svc must not publish host ports (got $bindings bindings)" >&2
+      exit 1
+    fi
+  done
   if curl -fsS --max-time 1 http://127.0.0.1:8428/health >/dev/null 2>&1; then
     echo 'VictoriaMetrics unexpectedly reachable on host loopback 8428' >&2
     exit 1

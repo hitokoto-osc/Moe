@@ -130,6 +130,27 @@ with tempfile.TemporaryDirectory() as tmp:
                                env=dict(env, MOE_NEXT_DATABASE=bad), capture_output=True)
         if not check.returncode:
             raise SystemExit('accepted invalid database URL')
+    if not subprocess.run([BINARY, '--check-config'], cwd=tmp,
+                          env=dict(env, MOE_NEXT_INTERNAL__HOST='0.0.0.0'),
+                          capture_output=True).returncode:
+        raise SystemExit('accepted non-loopback internal host without opt-in')
+    subprocess.run([BINARY, '--check-config'], cwd=tmp,
+                   env=dict(env, MOE_NEXT_INTERNAL__HOST='0.0.0.0',
+                            MOE_NEXT_INTERNAL__ALLOW_NON_LOOPBACK='true'),
+                   check=True)
+    if not subprocess.run([BINARY, '--check-config'], cwd=tmp,
+                          env=dict(env, MOE_NEXT_INTERNAL__HOST='8.8.8.8',
+                                   MOE_NEXT_INTERNAL__ALLOW_NON_LOOPBACK='true'),
+                          capture_output=True).returncode:
+        raise SystemExit('accepted public internal host even with opt-in')
+    subprocess.run([BINARY, '--check-config'], cwd=tmp,
+                   env=dict(env, MOE_NEXT_TSDB__HOST='victoriametrics'),
+                   check=True)
+    for bad in ['8.8.8.8', '0.0.0.0', 'http://victoriametrics', 'user@vm', 'vm/path']:
+        if not subprocess.run([BINARY, '--check-config'], cwd=tmp,
+                              env=dict(env, MOE_NEXT_TSDB__HOST=bad),
+                              capture_output=True).returncode:
+            raise SystemExit(f'accepted invalid tsdb host {bad}')
     file.write_text(sample + '\nunknown: true\n', encoding='utf-8')
     if not subprocess.run([BINARY, '--check-config'], cwd=tmp, env=env, capture_output=True).returncode:
         raise SystemExit('accepted unknown option')

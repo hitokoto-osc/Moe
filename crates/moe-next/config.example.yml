@@ -4,9 +4,12 @@ public:
 internal:
   host: 127.0.0.1
   port: 8081
+  # Set to true only when an isolated container bridge must expose 0.0.0.0 to host loopback.
+  # allow_non_loopback: true
 database: sqlite://moe.db
 tsdb:
   backend: victoria_metrics
+  host: 127.0.0.1
   write_port: 8428
   read_port: 9081
   # receipt: /run/moe/independent-publication.json

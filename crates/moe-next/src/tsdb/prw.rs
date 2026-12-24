@@ -229,7 +229,7 @@ impl Forwarder {
         };
         Ok(Self {
             client: client()?,
-            url: format!("http://127.0.0.1:{}{}", config.write_port, path),
+            url: config.host.endpoint(config.write_port, path),
             slots: Arc::new(Semaphore::new(8)),
         })
     }

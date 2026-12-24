@@ -22,8 +22,10 @@ def check_stack(folder, required):
     compose = configs["docker-compose.yml"]
     assert required == set(compose["services"])
     assert (folder / ".env.example").is_file()
+    assert not list(folder.glob("*.conf")), f"embedded proxy configs belong outside Compose: {folder}"
     for name, service in compose["services"].items():
         assert service.get("network_mode") != "host", name
+        assert "nginx" not in service.get("image", "").lower(), name
         mounts = {}
         for volume in service.get("volumes", []):
             source, dest, *mode = volume.split(":")
@@ -50,16 +52,34 @@ def check_stack(folder, required):
     return configs
 
 
-def check_network(stack, network, anchor, ports):
-    assert stack["networks"] == {network: {"driver": "bridge"}}
+def check_edge_network(stack):
+    assert stack["networks"] == {"edge": {"driver": "bridge"}}
     for name, service in stack["services"].items():
-        if name in (anchor, "postgres"):
-            assert service["networks"] == [network]
+        if name == "hitokoto-api":
+            assert service["networks"] == ["edge"]
             assert "network_mode" not in service
+            assert service.get("ports", []) == ["127.0.0.1:${API_PORT:-8000}:8000"]
         else:
-            assert service["network_mode"] == f"service:{anchor}"
+            assert service["network_mode"] == "service:hitokoto-api"
             assert "networks" not in service
-        assert service.get("ports", []) == (ports if name == anchor else [])
+            assert "ports" not in service
+
+
+def check_center_network(stack):
+    assert stack["networks"] == {"center": {"driver": "bridge"}}
+    expected_ports = {
+        "moe-next": [
+            "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080",
+            "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081",
+        ],
+        "grafana": [
+            "127.0.0.1:${GRAFANA_PORT:-3000}:3000",
+        ],
+    }
+    for name, service in stack["services"].items():
+        assert service["networks"] == ["center"], name
+        assert "network_mode" not in service, name
+        assert service.get("ports", []) == expected_ports.get(name, []), name
 
 
 def main():
@@ -71,42 +91,30 @@ def main():
         {
             "moe-next",
             "victoriametrics",
-            "vm-read",
             "vmagent-infra",
             "vmalert",
             "grafana",
             "postgres",
         },
     )
+    assert "snapshot.yml" not in node
     edge = node["docker-compose.yml"]["services"]
     center = moe["docker-compose.yml"]["services"]
-    check_network(
-        node["docker-compose.yml"],
-        "edge",
-        "hitokoto-api",
-        ["127.0.0.1:${API_PORT:-8000}:8000"],
+    check_edge_network(node["docker-compose.yml"])
+    check_center_network(moe["docker-compose.yml"])
+    assert moe["moe-next.yml"]["public"]["host"] == "0.0.0.0"
+    assert moe["moe-next.yml"]["internal"]["host"] == "0.0.0.0"
+    assert moe["moe-next.yml"]["internal"]["allow_non_loopback"] is True
+    assert moe["moe-next.yml"]["tsdb"]["host"] == "victoriametrics"
+    assert moe["moe-next.yml"]["tsdb"]["write_port"] == 8428
+    assert moe["moe-next.yml"]["tsdb"]["read_port"] == 8428
+    assert center["grafana"]["environment"]["GF_SERVER_HTTP_ADDR"] == "0.0.0.0"
+    assert center["grafana"]["environment"]["VM_READ_URL"] == "http://victoriametrics:8428"
+    assert "-datasource.url=http://victoriametrics:8428" in center["vmalert"]["command"]
+    assert (
+        "-remoteWrite.url=http://victoriametrics:8428/api/v1/write"
+        in center["vmagent-infra"]["command"]
     )
-    check_network(
-        moe["docker-compose.yml"],
-        "center",
-        "vm-read",
-        [
-            "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:18080",
-            "127.0.0.1:${MOE_CONTROL_PORT:-8081}:18081",
-            "127.0.0.1:${GRAFANA_PORT:-3000}:13000",
-        ],
-    )
-    for listener in ("public", "internal"):
-        assert moe["moe-next.yml"][listener]["host"] == "127.0.0.1"
-    overlay = node["snapshot.yml"]["services"]
-    assert overlay["hitokoto-api"] == {
-        "ports": ["127.0.0.1:${SNAPSHOT_PORT:-9443}:9443"]
-    }
-    assert overlay["snapshot"]["network_mode"] == "service:hitokoto-api"
-    assert "ports" not in overlay["snapshot"]
-    for mount in overlay["snapshot"]["volumes"]:
-        source, _, mode = mount.split(":")
-        assert mode == "ro" and (COMPOSE / "node" / source).exists()
     assert edge["otel-collector"]["profiles"] == ["tracing"]
     assert center["postgres"]["profiles"] == ["postgres"]
     assert edge["hitokoto-api"]["image"] == "docker.io/hitokoto/api:3.1.0-telemetry"
@@ -123,9 +131,13 @@ def main():
     assert node["vmagent.yml"]["scrape_configs"][0]["static_configs"][0]["targets"] == [
         "127.0.0.1:9108"
     ]
-    assert {job["job_name"] for job in moe["vmagent-infra.yml"]["scrape_configs"]} == {
-        "victoriametrics",
-        "vmagent",
+    scrape_jobs = {
+        job["job_name"]: job["static_configs"][0]["targets"]
+        for job in moe["vmagent-infra.yml"]["scrape_configs"]
+    }
+    assert scrape_jobs == {
+        "victoriametrics": ["victoriametrics:8428"],
+        "vmagent": ["127.0.0.1:8429"],
     }
     write = edge["vmagent"]["command"]
     assert (

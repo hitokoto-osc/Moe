@@ -5,8 +5,9 @@ mod write;
 use crate::registry::{Proof, Result, model::*};
 pub use database::{Reader, open};
 use serde::Serialize;
+use utoipa::ToSchema;
 
-#[derive(sea_orm::FromQueryResult, Serialize)]
+#[derive(sea_orm::FromQueryResult, Serialize, ToSchema)]
 pub struct Mark {
     scope: String,
     sealed_before: i64,
@@ -14,7 +15,7 @@ pub struct Mark {
     migration_id: String,
     manifest_hash: String,
 }
-#[derive(sea_orm::FromQueryResult, Serialize)]
+#[derive(sea_orm::FromQueryResult, Serialize, ToSchema)]
 pub struct Gap {
     node_id: String,
     site: String,

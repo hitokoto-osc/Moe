@@ -5,7 +5,7 @@ mod model_tests;
 mod probe;
 mod service;
 
-pub use discovery::{Group, targets};
+pub use discovery::{Group, Labels, targets};
 pub use probe::{Probe, Proof};
 pub use service::{Registry, now, writer};
 

@@ -2,6 +2,7 @@
 mod bootstrap;
 mod collector;
 mod http;
+mod issuer;
 mod logging;
 pub use bootstrap::run;
 pub mod config;

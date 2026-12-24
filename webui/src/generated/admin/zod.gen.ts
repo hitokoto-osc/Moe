@@ -106,6 +106,11 @@ export const zGrant = z.object({
     token_hash: zFingerprint,
 });
 
+export const zIssueRequest = z.object({
+    reason: zReason,
+    validity_days: z.int().gte(1).lte(825).optional().default(365),
+});
+
 export const zManual = zEnrollment.and(
     z.object({
         auth_fp: zFingerprint,
@@ -162,6 +167,16 @@ export const zReceipt = z.object({
     state: zLifecycle,
 });
 
+export const zIssuedCertificate = z.object({
+    ca_chain_pem: z.string(),
+    certificate_pem: z.string(),
+    fingerprint: zFingerprint,
+    not_after: z.int(),
+    not_before: z.int(),
+    private_key_pem: z.string(),
+    receipt: zReceipt,
+});
+
 export const zRole = z.enum(["node", "central", "admin", "viewer"]);
 
 export const zRotation = z.object({
@@ -170,6 +185,7 @@ export const zRotation = z.object({
 });
 
 export const zSession = z.object({
+    ca_issuer_enabled: z.boolean(),
     csrf_token: z.string(),
     role: zRole,
     subject: zNodeId,
@@ -287,6 +303,23 @@ export const zDrainNodePath = z.object({
  * Mutation receipt
  */
 export const zDrainNodeResponse = zReceipt;
+
+export const zIssueNodeCertificateBody = zIssueRequest;
+
+export const zIssueNodeCertificateHeaders = z.object({
+    "X-CSRF-Token": z.string(),
+    "Idempotency-Key": zCommandKey,
+    "If-Match": z.string(),
+});
+
+export const zIssueNodeCertificatePath = z.object({
+    id: zNodeId,
+});
+
+/**
+ * New leaf and one-time private key. Never cache or log this response.
+ */
+export const zIssueNodeCertificateResponse = zIssuedCertificate;
 
 export const zResumeNodeBody = zNote;
 

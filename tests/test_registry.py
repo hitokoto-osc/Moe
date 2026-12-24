@@ -1,5 +1,6 @@
 """Offline process tests. Each case has a fresh database and disposable identities."""
 import concurrent.futures
+import datetime
 import hashlib
 import http.client
 import json
@@ -19,6 +20,9 @@ from urllib.parse import urlsplit, parse_qs
 import time
 import unittest
 import uuid
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/debug"
@@ -72,6 +76,7 @@ class Process(unittest.TestCase):
     multiple = False
     fixture = False
     postgres = None
+    issuer = None
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -107,6 +112,8 @@ class Process(unittest.TestCase):
         env.update(MOE_NEXT_GATEWAY_KEY=self.key, MOE_NEXT_PUBLIC__PORT=str(self.public),
                    MOE_NEXT_INTERNAL__PORT=str(self.control),
                    MOE_NEXT_SECURITY__CENTRAL_FINGERPRINT=self.central)
+        if self.issuer is not None:
+            env["MOE_NEXT_ISSUER_CA_PEM"] = self.issuer
         if self.fixture:
             env["MOE_NEXT_SECURITY__ALLOWED_CIDR"] = "127.0.0.1/32"
         if self.postgres:
@@ -134,7 +141,7 @@ class Process(unittest.TestCase):
         if self.proc.poll() is None:
             self.proc.terminate()
         out, err = self.proc.communicate(timeout=15)
-        if self.key.encode() in out + err:
+        if self.key.encode() in out + err or b"PRIVATE KEY" in out + err:
             self.fail("credential in process output")
 
     def sql(self, statement):
@@ -178,7 +185,14 @@ class Process(unittest.TestCase):
             conn.request(method, path, body, headers)
             response = conn.getresponse()
             payload = response.read()
-            self.assertEqual(response.status, expected, f"{method} {path} status")
+            if path.endswith("/issue"):
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                if response.status != 200 and b"PRIVATE KEY" in payload:
+                    self.fail("credential in failure response")
+            if isinstance(expected, tuple):
+                self.assertIn(response.status, expected, f"{method} {path} status")
+            else:
+                self.assertEqual(response.status, expected, f"{method} {path} status")
             if raw or not payload:
                 return payload
             self.assertIn("application/json", response.getheader("Content-Type", ""))
@@ -208,6 +222,12 @@ class Process(unittest.TestCase):
 
 
 class Registry(Process):
+    def test_issuer_disabled(self):
+        self.assertFalse(self.get(ADMIN + "/session")["ca_issuer_enabled"])
+        self.change(NODES, 0, self.manual())
+        self.change(NODES + "/n01/issue", 1, {"reason": "disabled"}, expected=503)
+        self.assertEqual(self.get(NODES + "/n01")["revision"], 1)
+
     def test_migration_roundtrip(self):
         self.stop()
         self.migrate("up", 4)
@@ -430,6 +450,115 @@ class Registry(Process):
     def test_sigterm(self):
         self.proc.send_signal(signal.SIGTERM)
         self.assertEqual(self.proc.wait(timeout=12), 0)
+
+
+class Issuance(Process):
+    """No key material is written to the fixture directory or passed on argv."""
+    path = NODES + "/n01/issue"
+
+    def setUp(self):
+        def name(value):
+            return x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, value)])
+
+        def ca(subject, parent, public_key, signing_key):
+            now = datetime.datetime.now(datetime.timezone.utc)
+            return (x509.CertificateBuilder().subject_name(name(subject)).issuer_name(name(parent))
+                    .public_key(public_key).serial_number(x509.random_serial_number())
+                    .not_valid_before(now - datetime.timedelta(minutes=1))
+                    .not_valid_after(now + datetime.timedelta(days=900))
+                    .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                    .sign(signing_key, hashes.SHA256()))
+
+        root_key = ec.generate_private_key(ec.SECP256R1())
+        root = ca("Test root", "Test root", root_key.public_key(), root_key)
+        key = ec.generate_private_key(ec.SECP256R1())
+        self.ca = ca("Node issuer", "Test root", key.public_key(), root_key)
+        pem = serialization.Encoding.PEM
+        self.chain = (self.ca.public_bytes(pem) + root.public_bytes(pem)).decode()
+        self.issuer = self.chain + key.private_bytes(
+            pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+        super().setUp()
+        self.assertTrue(self.get(ADMIN + "/session")["ca_issuer_enabled"])
+        self.change(NODES, 0, self.manual())
+
+    def test_issue_and_rotate(self):
+        request = {"reason": "enroll"}
+        result = self.change(self.path, 1, request, key="issue-once")
+        self.assertEqual(result["receipt"], dict(node_id="n01", revision=2, state="pending"))
+        leaf = x509.load_pem_x509_certificate(result["certificate_pem"].encode())
+        leaf.verify_directly_issued_by(self.ca)
+        self.assertTrue(result["ca_chain_pem"].splitlines() == self.chain.splitlines())
+        key = serialization.load_pem_private_key(result["private_key_pem"].encode(), None)
+        self.assertIsInstance(key.curve, ec.SECP256R1)
+        self.assertTrue(key.public_key() == leaf.public_key())
+        self.assertEqual(leaf.subject.rfc4514_string(), "CN=n01")
+        names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        self.assertEqual(names.get_values_for_type(x509.UniformResourceIdentifier), ["spiffe://moe/node/n01"])
+        self.assertEqual([str(ip) for ip in names.get_values_for_type(x509.IPAddress)], ["10.24.0.1"])
+        eku = leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        self.assertEqual(set(eku), {x509.ExtendedKeyUsageOID.SERVER_AUTH, x509.ExtendedKeyUsageOID.CLIENT_AUTH})
+        self.assertEqual(result["not_before"], int(leaf.not_valid_before_utc.timestamp()))
+        self.assertEqual(result["not_after"], int(leaf.not_valid_after_utc.timestamp()))
+        self.assertEqual(result["not_after"] - result["not_before"], 365 * 86400)
+        fp = leaf.fingerprint(hashes.SHA256()).hex()
+        self.assertEqual(fp, result["fingerprint"])
+        self.assertEqual(self.get(NODES + "/n01")["auth_fp"], fp)
+        self.change(self.path, 1, request, key="issue-once", expected=412)
+        self.change(self.path, 2, request, key="issue-once", expected=409)
+        self.assertEqual(self.sql("SELECT count(*) FROM node_credentials"), [(2,)])
+        # Seed an approved node without opening a real private-network TLS listener.
+        self.sql("UPDATE node_registry SET state='active', active_at=valid_from WHERE revision=2")
+        second = self.change(self.path, 2, dict(reason="renew", validity_days=1))
+        self.assertEqual(second["receipt"], dict(node_id="n01", revision=3, state="active"))
+        self.assertEqual(second["not_after"] - second["not_before"], 86400)
+        self.assertNotEqual(second["fingerprint"], fp)
+        self.get(SD, role="node", fp=fp)
+        self.get(SD, role="node", fp=second["fingerprint"])
+        self.assertEqual(self.sql("SELECT count(*) FROM node_credentials WHERE expires_at IS NULL"), [(1,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM command_log WHERE reason IN ('enroll','renew')"), [(2,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM command_log WHERE receipt LIKE '%PRIVATE KEY%'"), [(0,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM node_credentials AS c JOIN command_log AS l "
+                                  "ON c.expires_at = l.committed_at + 300 WHERE l.reason='renew' "
+                                  f"AND c.auth_fp='{fp}'"), [(1,)])
+        self.stop()
+        for file in self.dir.rglob("*"):
+            if file.is_file() and b"PRIVATE KEY" in file.read_bytes():
+                self.fail("key material in registry, WAL or logs")
+
+    def test_issue_requires_admin_and_current_revision(self):
+        data = {"reason": "new"}
+        self.change(self.path, 1, data, role="viewer", expected=403)
+        self.change(self.path, 1, data, extra={"X-CSRF-Token": "bad"}, expected=403)
+        self.change(self.path, 1, data, extra={"Origin": ORIGIN + "/"}, expected=403)
+        self.change(self.path, None, data, expected=428)
+        self.change(self.path, 0, data, expected=412)
+        for value in (0, 826, -1, None):
+            self.change(self.path, 1, dict(data, validity_days=value), expected=400)
+        self.change(self.path, 1, dict(data, snapshot_addr="10.24.0.2:9443"), expected=400)
+        self.change(NODES + "/n01", 1, data, method="DELETE")
+        self.change(self.path, 2, data, expected=409)
+        self.assertEqual(self.sql("SELECT count(*) FROM node_credentials"), [(1,)])
+
+    def test_concurrent_issue_returns_only_one_key(self):
+        def issue():
+            return self.change(self.path, 1, {"reason": "retry"}, key="same-command",
+                               expected=(200, 409, 412))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = [job.result() for job in [pool.submit(issue), pool.submit(issue)]]
+        self.assertEqual(sum("private_key_pem" in result for result in results), 1)
+        self.assertEqual(self.sql("SELECT count(*) FROM node_credentials"), [(2,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM command_log WHERE reason='retry'"), [(1,)])
+        self.assertEqual(self.get(NODES + "/n01")["revision"], 2)
+
+    def test_issuer_startup_rejects_invalid_pem(self):
+        for bundle in ("", self.chain, "malformed"):
+            env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
+            env["MOE_NEXT_ISSUER_CA_PEM"] = bundle
+            check = subprocess.run([BIN / ("moe-next" + EXE), "--check-config"], cwd=self.dir,
+                                   env=env, capture_output=True, timeout=15)
+            self.assertNotEqual(check.returncode, 0)
+            self.assertFalse(b"PRIVATE KEY" in check.stderr + check.stdout)
 
 
 class Preflight(Process):

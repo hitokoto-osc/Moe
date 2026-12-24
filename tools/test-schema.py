@@ -14,6 +14,17 @@ if schema != json.loads((CRATE / 'config.schema.json').read_text(encoding='utf-8
 openapi = json.loads(subprocess.check_output([BINARY, '--print-openapi']))
 if openapi != json.loads((CRATE / 'admin.openapi.json').read_text(encoding='utf-8')):
     raise SystemExit('admin.openapi.json is stale')
+admin_schemas = openapi['components']['schemas']
+operation = openapi['paths']['/admin/api/v1/nodes/{id}/issue']['post']
+days = admin_schemas['IssueRequest']['properties']['validity_days']
+if (not openapi['openapi'].startswith('3.1.')
+        or 'ca_issuer_enabled' not in admin_schemas['Session']['required']
+        or set(admin_schemas['IssueRequest']['required']) != {'reason'}
+        or (days['minimum'], days['maximum'], days['default']) != (1, 825, 365)
+        or operation['operationId'] != 'issueNodeCertificate'
+        or 'private_key_pem' not in admin_schemas['IssuedCertificate']['required']
+        or 'issuer' in schema['properties']):
+    raise SystemExit('node certificate issuance contract drift')
 public_openapi = json.loads(subprocess.check_output([BINARY, '--print-public-openapi']))
 if public_openapi != json.loads((CRATE / 'public.openapi.json').read_text(encoding='utf-8')):
     raise SystemExit('public.openapi.json is stale')

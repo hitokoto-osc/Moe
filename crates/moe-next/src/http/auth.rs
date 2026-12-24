@@ -120,6 +120,7 @@ impl Machine {
 
 #[derive(Serialize, ToSchema)]
 pub struct Session {
+    ca_issuer_enabled: bool,
     subject: NodeId,
     role: Role,
     csrf_token: String,
@@ -152,6 +153,7 @@ impl FromRequestParts<Control> for Session {
                 .map_err(|_| Error::Forbidden)?;
         }
         Ok(Self {
+            ca_issuer_enabled: state.issuer.is_some(),
             subject,
             role,
             csrf_token: hex::encode(mac.finalize().into_bytes()),
@@ -194,6 +196,14 @@ impl FromRequestParts<Control> for Conditions {
     }
 }
 impl Conditions {
+    pub fn require_revision(&self, current: Revision) -> Result<()> {
+        if self.expected == current {
+            Ok(())
+        } else {
+            Err(Error::Stale { current })
+        }
+    }
+
     pub fn command(self, actor: Actor, id: NodeId, action: Action) -> Command {
         Command {
             actor,

@@ -38,6 +38,7 @@ use utoipa::OpenApi;
         admin::resume,
         admin::retire,
         admin::rotate,
+        admin::issue,
     ),
     components(schemas(
         Session,
@@ -65,6 +66,8 @@ use utoipa::OpenApi;
         Approval,
         Retirement,
         Rotation,
+        crate::issuer::IssueRequest,
+        crate::issuer::IssuedCertificate,
         Receipt,
         Node,
     ))

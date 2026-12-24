@@ -14,11 +14,13 @@ pub enum Secret {
     GatewayKey,
     #[strum(serialize = "MOE_NEXT_PROBE_PEM")]
     ProbePem,
+    #[strum(serialize = "MOE_NEXT_ISSUER_CA_PEM")]
+    IssuerCaPem,
 }
 impl Secret {
     pub fn read(self) -> Option<zeroize::Zeroizing<String>> {
         let key: &'static str = self.into();
-        std::env::var(key).ok().map(zeroize::Zeroizing::new)
+        std::env::var_os(key).map(|s| zeroize::Zeroizing::new(s.into_string().unwrap_or_default()))
     }
 }
 
@@ -77,6 +79,9 @@ impl DatabaseUrl {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) issuer: Option<crate::issuer::Authority>,
     #[serde(default)]
     pub tsdb: crate::tsdb::Settings,
     pub public: Listener,
@@ -135,7 +140,7 @@ pub fn load() -> Result<Settings> {
             Some((key, value.into_string().ok()?))
         })
         .collect();
-    let settings: Settings = Config::builder()
+    let mut settings: Settings = Config::builder()
         .add_source(File::with_name("config.yml"))
         .add_source(
             Environment::with_prefix("MOE_NEXT")
@@ -149,6 +154,7 @@ pub fn load() -> Result<Settings> {
     if !allowed_internal_host(settings.internal.host, settings.internal.allow_non_loopback) {
         return Err(Error::Invalid);
     }
+    settings.issuer = crate::issuer::Authority::load()?;
     Ok(settings)
 }
 pub fn schema() -> Result<String> {

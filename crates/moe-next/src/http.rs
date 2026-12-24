@@ -30,6 +30,7 @@ use utoipa::ToSchema;
 
 #[derive(Clone)]
 pub struct Control {
+    issuer: Option<Arc<crate::issuer::Authority>>,
     gateway: Arc<Gateway>,
     registry: Registry,
     forwarder: crate::tsdb::Forwarder,
@@ -77,7 +78,12 @@ async fn headers(req: Request, next: Next) -> Response {
     );
     response
 }
-pub fn control(registry: Registry, gateway: Gateway, forwarder: crate::tsdb::Forwarder) -> Router {
+pub fn control(
+    registry: Registry,
+    gateway: Gateway,
+    forwarder: crate::tsdb::Forwarder,
+    issuer: Option<crate::issuer::Authority>,
+) -> Router {
     Router::new()
         .nest("/admin/api/v1", admin::routes())
         .merge(sd::routes())
@@ -86,6 +92,7 @@ pub fn control(registry: Registry, gateway: Gateway, forwarder: crate::tsdb::For
         .route("/internal/write", axum::routing::post(remote::write))
         .layer(middleware::from_fn(headers))
         .with_state(Control {
+            issuer: issuer.map(Arc::new),
             registry,
             forwarder,
             gateway: Arc::new(gateway),

@@ -12,6 +12,7 @@ import {
     editNode,
     getNode,
     getSession,
+    issueNodeCertificate,
     listGaps,
     listNodes,
     listTargets,
@@ -46,6 +47,9 @@ import type {
     GetSessionData,
     GetSessionError,
     GetSessionResponse,
+    IssueNodeCertificateData,
+    IssueNodeCertificateError,
+    IssueNodeCertificateResponse,
     ListGapsData,
     ListGapsError,
     ListGapsResponse,
@@ -309,6 +313,30 @@ export const drainNodeMutation = (
     > = {
         mutationFn: async (fnOptions) => {
             const { data } = await drainNode({
+                ...options,
+                ...fnOptions,
+                throwOnError: true,
+            });
+            return data;
+        },
+    };
+    return mutationOptions;
+};
+
+export const issueNodeCertificateMutation = (
+    options?: Partial<Options<IssueNodeCertificateData>>,
+): UseMutationOptions<
+    IssueNodeCertificateResponse,
+    IssueNodeCertificateError,
+    Options<IssueNodeCertificateData>
+> => {
+    const mutationOptions: UseMutationOptions<
+        IssueNodeCertificateResponse,
+        IssueNodeCertificateError,
+        Options<IssueNodeCertificateData>
+    > = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await issueNodeCertificate({
                 ...options,
                 ...fnOptions,
                 throwOnError: true,

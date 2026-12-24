@@ -33,6 +33,9 @@ import type {
     GetSessionData,
     GetSessionErrors,
     GetSessionResponses,
+    IssueNodeCertificateData,
+    IssueNodeCertificateErrors,
+    IssueNodeCertificateResponses,
     ListGapsData,
     ListGapsErrors,
     ListGapsResponses,
@@ -64,6 +67,7 @@ import {
     zEditNodeResponse,
     zGetNodeResponse,
     zGetSessionResponse,
+    zIssueNodeCertificateResponse,
     zListGapsResponse,
     zListNodesResponse,
     zListTargetsResponse,
@@ -236,6 +240,28 @@ export const drainNode = <ThrowOnError extends boolean = false>(
         responseValidator: async (data) =>
             await zDrainNodeResponse.parseAsync(data),
         url: "/admin/api/v1/nodes/{id}/drain",
+        ...options,
+        headers: {
+            "Content-Type": "application/json",
+            ...options.headers,
+        },
+    });
+
+export const issueNodeCertificate = <ThrowOnError extends boolean = false>(
+    options: Options<IssueNodeCertificateData, ThrowOnError>,
+): RequestResult<
+    IssueNodeCertificateResponses,
+    IssueNodeCertificateErrors,
+    ThrowOnError
+> =>
+    (options.client ?? client).post<
+        IssueNodeCertificateResponses,
+        IssueNodeCertificateErrors,
+        ThrowOnError
+    >({
+        responseValidator: async (data) =>
+            await zIssueNodeCertificateResponse.parseAsync(data),
+        url: "/admin/api/v1/nodes/{id}/issue",
         ...options,
         headers: {
             "Content-Type": "application/json",

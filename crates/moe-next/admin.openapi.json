@@ -1030,6 +1030,154 @@
         }
       }
     },
+    "/admin/api/v1/nodes/{id}/issue": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "issueNodeCertificate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Node identifier",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/NodeId"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from current session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Single-use command key. A replay never returns a private key.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CommandKey"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "Expected node revision ETag",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "New leaf and one-time private key. Never cache or log this response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedCertificate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or node identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden or invalid CSRF token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Node not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Retired node or reused command key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Stale revision, including a replay after successful issuance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Missing precondition header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Issuer disabled, validity unavailable or registry unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/api/v1/nodes/{id}/resume": {
       "post": {
         "tags": [
@@ -1878,6 +2026,65 @@
         "minLength": 32,
         "pattern": "^[a-f0-9]{32}$"
       },
+      "IssueRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          },
+          "validity_days": {
+            "type": "integer",
+            "format": "int32",
+            "default": 365,
+            "maximum": 825,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "IssuedCertificate": {
+        "type": "object",
+        "required": [
+          "certificate_pem",
+          "private_key_pem",
+          "ca_chain_pem",
+          "fingerprint",
+          "not_before",
+          "not_after",
+          "receipt"
+        ],
+        "properties": {
+          "ca_chain_pem": {
+            "type": "string"
+          },
+          "certificate_pem": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "$ref": "#/components/schemas/Fingerprint"
+          },
+          "not_after": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, UTC."
+          },
+          "not_before": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, UTC."
+          },
+          "private_key_pem": {
+            "type": "string",
+            "description": "Unencrypted PKCS#8. Available only in this response."
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/Receipt"
+          }
+        }
+      },
       "Label": {
         "type": "string",
         "maxLength": 96,
@@ -2217,11 +2424,15 @@
       "Session": {
         "type": "object",
         "required": [
+          "ca_issuer_enabled",
           "subject",
           "role",
           "csrf_token"
         ],
         "properties": {
+          "ca_issuer_enabled": {
+            "type": "boolean"
+          },
           "csrf_token": {
             "type": "string"
           },

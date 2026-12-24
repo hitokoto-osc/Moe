@@ -103,10 +103,53 @@ scrape_configs:
 
 ## Browser API under /admin/api/v1
 
-GET nodes, nodes/{id}, targets?node_id={id} (edge view), targets (central view), watermarks and gaps are read-only. GET session returns subject, role and csrf_token. Supply the common mutation envelope.
+GET nodes, nodes/{id}, targets?node_id={id} (edge view), targets (central view), watermarks and gaps are read-only. GET session returns subject, role, csrf_token and ca_issuer_enabled. Supply the common mutation envelope.
 
 - POST grants takes node_id, instance_id, source_id, snapshot_addr, auth_fp, token_hash, expires_at (future, at most one hour) and reason. It returns a pending receipt at revision 0 for the grant. No inventory row exists yet.
 - POST nodes takes registration fields plus auth_fp for manual enrollment. PATCH nodes/{id} replaces name, region, public and weight together with reason.
 - POST nodes/{id}/approve requires reason and source_verified=true after operator review. A fresh HTTPS GET /snapshot must validate the IP SAN against the private CA, pinned leaf, server_id, instance, schema 1, completed import and same-generation durable progress. Require the same proof for resume. Pending records never enter discovery. Phase A requires human approval.
 - POST nodes/{id}/drain or /resume takes reason. POST nodes/{id}/retire additionally requires traffic_stopped=true and tail_confirmed=true. DELETE nodes/{id} with reason archives pending applications only.
 - POST nodes/{id}/rotate takes reason and auth_fp. The previous leaf remains accepted for at most five minutes. Never reuse a fingerprint across identities. Use the same leaf for node mTLS and snapshot TLS with both relevant EKUs and the endpoint IP SAN.
+
+### Issue a node certificate once
+
+`POST /admin/api/v1/nodes/{id}/issue` requires an admin session, exact Origin,
+`X-CSRF-Token`, a new `Idempotency-Key` and a strong `If-Match` for the
+current revision. The session capability indicates whether the administrator
+configured an issuer. Viewers cannot sign. An authenticated, valid command
+returns 503 when issuance is disabled.
+
+```json
+{"reason":"replace the expiring node certificate","validity_days":365}
+```
+
+The reason is required. The optional lifetime is an integer from 1 to 825 days
+and defaults to 365. A request extending beyond the supplied CA chain's
+validity returns 503. Only registered pending, active or draining nodes are
+eligible. The server takes the CN and SPIFFE URI from the registered node ID
+and the IP SAN from the allowed private IPv4 snapshot endpoint. It rejects
+loopback fixtures and the dot segments `.` and `..`. Callers cannot supply a
+subject, key, SAN, fingerprint or arbitrary extension. Each leaf has a new
+P-256 key and both serverAuth and clientAuth extended key usages.
+
+The writer locks and rechecks the revision, then applies the same rotation
+as `/rotate`. A single transaction records the SHA-256 fingerprint of the DER
+leaf, the prior credential's five-minute expiry, a new registry revision,
+the operator's reason and the rotation receipt. Issuance leaves approval
+state unchanged. Incoming machine credentials overlap for five minutes.
+The outbound snapshot probe pins the current registry fingerprint immediately.
+Install the new leaf on the snapshot listener promptly.
+
+HTTP 200 includes the new ETag and `Cache-Control: no-store`. The JSON body
+contains `certificate_pem`, `private_key_pem` (unencrypted PKCS#8),
+`ca_chain_pem` (public certificates only), `fingerprint`, `not_before`,
+`not_after` (UTC Unix seconds) and `receipt`. Only the ordinary receipt
+is persisted. Keep this response out of logs, telemetry, persistent client
+caches and retry queues. Clear it when the operator dismisses the dialog.
+
+**Single-use delivery is an exception to normal receipt replay.** A stale
+revision returns 412. Reusing a committed key against a current revision
+returns 409 because the newly generated fingerprint changes the command
+digest. A competing command may receive either conflict response. No retry
+can recover the previous private key. On an interrupted response, reload
+the node and issue a replacement with a fresh command key and revision.

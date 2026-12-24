@@ -58,7 +58,10 @@ pub async fn run(s: Settings, probe: Probe) -> Result<()> {
     ));
     for (listener, router) in [
         (public, http::public(view, ledger)),
-        (internal, http::control(registry, gateway, forwarder)),
+        (
+            internal,
+            http::control(registry, gateway, forwarder, s.issuer),
+        ),
     ] {
         let token = cancel.clone();
         tasks.spawn(async move {

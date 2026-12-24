@@ -102,6 +102,81 @@ with read-only package access if the package is private.
    files under each mount. Never paste rendered Compose output into tickets.
    The checked-in examples contain no usable credentials.
 
+### Optional node signing with a dedicated intermediate CA
+
+Use a build that includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once).
+The 2.0.1 image supports manual rotation only. Leave `MOE_NEXT_ISSUER_CA_PEM`
+unset for manual operation. This signing key is independent of the probe
+client identity and the gateway key. Those credentials are still required.
+
+1. Keep the root CA offline. In your protected issuance environment, generate
+   a dedicated P-256 key and a CSR with a unique subject for this intermediate.
+   Arrange for your secret manager to supply the unencrypted PKCS#8 key only
+   to the Moe process at runtime. Transfer only the CSR to the offline signer.
+2. Review the CSR and sign it with the offline root. Restrict the intermediate
+   to signing end entities. For example, use the following public extension
+   file `issuer.ext` and an OpenSSL provider configured for your root key.
+   Choose a lifetime within the root's validity and enforce your serial policy.
+
+   ```ini
+   [node_issuer]
+   basicConstraints = critical,CA:TRUE,pathlen:0
+   keyUsage = critical,keyCertSign,cRLSign
+   subjectKeyIdentifier = hash
+   authorityKeyIdentifier = keyid:always
+   ```
+
+   ```sh
+   openssl req -in issuer.csr -noout -verify -subject
+   openssl x509 -req -in issuer.csr -CA root.crt -CAkey "$ROOT_KEY_URI" \
+     -days 1095 -sha256 -extfile issuer.ext -extensions node_issuer -out issuer.crt
+   openssl verify -CAfile root.crt issuer.crt
+   ```
+
+3. Verify the trust chain out of band. Configure the machine gateway and
+   Moe's snapshot verifier to trust the node PKI. Keep the probe client CA
+   separate. Never give Moe the root private key. Assemble a multiline PEM
+   secret containing the signing intermediate first, optional parent
+   certificates in order and exactly one matching PKCS#8 private key.
+   Prefer omitting the public root from the served chain.
+4. Have the deployment secret manager inject the bundle as
+   `MOE_NEXT_ISSUER_CA_PEM`. For Compose, a private override can pass through
+   a variable that the deployment runner already holds in its environment.
+
+   ```yaml
+   services:
+     moe-next:
+       environment:
+         MOE_NEXT_ISSUER_CA_PEM:
+   ```
+
+   Restrict access to the process environment and Docker daemon. Container
+   inspection and rendered Compose output can expose environment values.
+   Keep the bundle out of YAML values, shell history, Git, tickets and logs.
+   Use the same override when checking configuration and starting the service.
+   Startup and `--check-config` reject an invalid CA, expired chain, incorrect
+   parent link, self-issued signer or mismatched key. An absent variable
+   disables issuance. Confirm `ca_issuer_enabled` through the authenticated
+   session endpoint after restart.
+5. For a new node register the pending identity first. If it has no existing
+   certificate, reserve a unique unused fingerprint using the SHA-256 digest
+   of a fresh random nonce. Keep the node pending until issuance and installation
+   are complete. Sign against the current revision with a recorded reason.
+   Keep the requested lifetime within the remaining CA validity.
+6. Transfer the one-time result over a protected channel. Install the leaf
+   followed by its intermediate chain as `node.crt` and protect `node.key`
+   for the agent and snapshot TLS terminator. Disable response logging,
+   disk buffering and caching for the issuance route at every proxy.
+   Reload both peers, compare the leaf fingerprint and test the snapshot
+   before approval. Existing inbound credentials overlap for five minutes.
+   The snapshot pin changes on commit. If delivery fails, refresh the
+   revision and issue a new key. The previous key cannot be retrieved.
+
+To disable signing, remove the injected variable and recreate Moe. Handle
+compromise by revoking the issuer at the trust boundary and replacing
+affected credentials. Disabling the endpoint alone leaves existing
+certificates valid.
+
 ## 2. Start the center
 
 From `deploy/compose/moe`, copy `.env.example` to `.env`. Set

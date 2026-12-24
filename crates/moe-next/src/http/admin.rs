@@ -4,6 +4,8 @@ use super::{
     error::{Failure, Reply, TypedResponse},
 };
 use crate::{
+    issuer::{IssueRequest, IssuedCertificate},
+    registry::Error,
     registry::{Group, model::*, targets},
     storage::{Gap, Mark},
 };
@@ -29,6 +31,7 @@ pub fn routes() -> Router<Control> {
         .route("/nodes/{id}/resume", post(resume))
         .route("/nodes/{id}/retire", post(retire))
         .route("/nodes/{id}/rotate", post(rotate))
+        .route("/nodes/{id}/issue", post(issue))
 }
 
 #[utoipa::path(
@@ -225,6 +228,58 @@ pub(super) async fn grant(
 ) -> Reply<Receipt> {
     c.commit(cond.command(s.actor(), g.node_id.clone(), Action::Grant(g)))
         .await
+}
+
+#[utoipa::path(
+    post,
+    path = "/admin/api/v1/nodes/{id}/issue",
+    operation_id = "issueNodeCertificate",
+    tag = "admin",
+    params(
+        NodePath,
+        ("X-CSRF-Token" = String, Header, description = "CSRF token from current session"),
+        ("Idempotency-Key" = CommandKey, Header, description = "Single-use command key. A replay never returns a private key."),
+        ("If-Match" = String, Header, description = "Expected node revision ETag"),
+    ),
+    request_body = IssueRequest,
+    responses(
+        (status = 200, description = "New leaf and one-time private key. Never cache or log this response.", body = IssuedCertificate),
+        (status = 400, description = "Invalid request or node identity", body = Failure),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden or invalid CSRF token", body = Failure),
+        (status = 404, description = "Node not found", body = Failure),
+        (status = 409, description = "Retired node or reused command key", body = Failure),
+        (status = 412, description = "Stale revision, including a replay after successful issuance", body = Failure),
+        (status = 428, description = "Missing precondition header", body = Failure),
+        (status = 503, description = "Issuer disabled, validity unavailable or registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn issue(
+    s: Session,
+    State(c): State<Control>,
+    Path(path): Path<NodePath>,
+    cond: Conditions,
+    Payload(data): Payload<IssueRequest>,
+) -> Reply<IssuedCertificate> {
+    let issuer = c.issuer.as_ref().ok_or(Error::Unavailable)?;
+    let node = c.registry.node(&path.id).await?;
+    cond.require_revision(node.revision)?;
+    if node.state == Lifecycle::Retired {
+        return Err(Error::Conflict);
+    }
+    let leaf = issuer.issue(&node.node_id, *node.snapshot_addr.ip(), data.validity_days)?;
+    // The writer rechecks the revision under lock. A fresh key changes the
+    // command digest, so a concurrent duplicate can never replay a receipt.
+    let rotation = Rotation {
+        reason: data.reason,
+        auth_fp: leaf.fingerprint(),
+    };
+    let receipt = c
+        .registry
+        .apply(cond.command(s.actor(), path.id, Action::Rotate(rotation)))
+        .await?;
+    let revision = receipt.revision;
+    Ok(TypedResponse::ok(leaf.finish(issuer, receipt)).etag(revision))
 }
 
 macro_rules! endpoint {

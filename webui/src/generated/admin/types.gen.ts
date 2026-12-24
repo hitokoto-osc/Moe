@@ -66,6 +66,30 @@ export type Group = {
 
 export type Instance = string;
 
+export type IssueRequest = {
+    reason: Reason;
+    validity_days?: number;
+};
+
+export type IssuedCertificate = {
+    ca_chain_pem: string;
+    certificate_pem: string;
+    fingerprint: Fingerprint;
+    /**
+     * Unix seconds, UTC.
+     */
+    not_after: number;
+    /**
+     * Unix seconds, UTC.
+     */
+    not_before: number;
+    /**
+     * Unencrypted PKCS#8. Available only in this response.
+     */
+    private_key_pem: string;
+    receipt: Receipt;
+};
+
 export type Label = string;
 
 export type Labels = {
@@ -161,6 +185,7 @@ export type Rotation = {
 };
 
 export type Session = {
+    ca_issuer_enabled: boolean;
     csrf_token: string;
     role: Role;
     subject: NodeId;
@@ -689,6 +714,80 @@ export type DrainNodeResponses = {
 };
 
 export type DrainNodeResponse = DrainNodeResponses[keyof DrainNodeResponses];
+
+export type IssueNodeCertificateData = {
+    body: IssueRequest;
+    headers: {
+        /**
+         * CSRF token from current session
+         */
+        "X-CSRF-Token": string;
+        /**
+         * Single-use command key. A replay never returns a private key.
+         */
+        "Idempotency-Key": CommandKey;
+        /**
+         * Expected node revision ETag
+         */
+        "If-Match": string;
+    };
+    path: {
+        /**
+         * Node identifier
+         */
+        id: NodeId;
+    };
+    query?: never;
+    url: "/admin/api/v1/nodes/{id}/issue";
+};
+
+export type IssueNodeCertificateErrors = {
+    /**
+     * Invalid request or node identity
+     */
+    400: Failure;
+    /**
+     * Unauthorized
+     */
+    401: Failure;
+    /**
+     * Forbidden or invalid CSRF token
+     */
+    403: Failure;
+    /**
+     * Node not found
+     */
+    404: Failure;
+    /**
+     * Retired node or reused command key
+     */
+    409: Failure;
+    /**
+     * Stale revision, including a replay after successful issuance
+     */
+    412: Failure;
+    /**
+     * Missing precondition header
+     */
+    428: Failure;
+    /**
+     * Issuer disabled, validity unavailable or registry unavailable
+     */
+    503: Failure;
+};
+
+export type IssueNodeCertificateError =
+    IssueNodeCertificateErrors[keyof IssueNodeCertificateErrors];
+
+export type IssueNodeCertificateResponses = {
+    /**
+     * New leaf and one-time private key. Never cache or log this response.
+     */
+    200: IssuedCertificate;
+};
+
+export type IssueNodeCertificateResponse =
+    IssueNodeCertificateResponses[keyof IssueNodeCertificateResponses];
 
 export type ResumeNodeData = {
     body: Note;

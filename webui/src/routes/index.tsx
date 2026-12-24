@@ -1,381 +1,401 @@
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useEffect, useCallback, useRef } from "react";
 import {
+    AlertCircle,
+    Plus,
     Radio,
     RefreshCw,
     Search,
-    Plus,
-    Server,
-    Braces,
-    Database,
     ShieldCheck,
-    ChevronDown,
+    X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { DiscoveryPreviewCard } from "@/components/discovery-preview-card";
+import { LedgerInspectionCard } from "@/components/ledger-inspection-card";
+import {
+    NodeMutationDialog,
+    type Selection,
+} from "@/components/node-mutation-dialog";
+import { NodeRowItem } from "@/components/node-row-item";
+import {
+    ALL_STATUS,
+    StatusOverview,
+    type StatusFilter,
+} from "@/components/status-overview";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Editor, titles, type Selection } from "@/components/editor";
 import {
-    inspect,
-    preview,
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+    Action,
+    gapsQueryOptions,
+    nodesQueryOptions,
+    Role,
+    sessionQueryOptions,
     states,
     Status,
-    Mode,
-    Role,
-    Action,
-    type NodeRow,
-    type Inventory,
+    targetsQueryOptions,
+    watermarksQueryOptions,
 } from "@/lib/api";
+import { formatClockTime, STATUS_LABELS } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
 export const Route = createFileRoute("/")({ component: Dashboard });
-const ALL = "all" as const;
-const names: Record<Status, string> = {
-    [Status.Pending]: "待审批",
-    [Status.Active]: "已启用",
-    [Status.Draining]: "摘流中",
-    [Status.Retired]: "已退役",
-};
-const actions: Record<Status, Action[]> = {
-    [Status.Pending]: [
-        Action.Approve,
-        Action.Edit,
-        Action.Rotate,
-        Action.Delete,
-    ],
-    [Status.Active]: [Action.Drain, Action.Edit, Action.Rotate],
-    [Status.Draining]: [
-        Action.Resume,
-        Action.Retire,
-        Action.Edit,
-        Action.Rotate,
-    ],
-    [Status.Retired]: [],
-};
-const date = (n: number | null) =>
-    n
-        ? new Date(1000 * n).toLocaleString("zh-CN", { hour12: false })
-        : "暂无记录";
+
 function Dashboard() {
-    const [inventory, setInventory] = useState<Inventory>();
-    const [stamp, setStamp] = useState("");
-    const [status, setStatus] = useState<Status | typeof ALL>(ALL);
+    const [statusFilter, setStatusFilter] = useState<StatusFilter>(ALL_STATUS);
     const [query, setQuery] = useState("");
-    const [error, setError] = useState("");
-    const [json, setJson] = useState("读取中…");
-    const [selection, setSelection] = useState<Selection>();
     const [edge, setEdge] = useState("");
-    const current = useRef(0);
-    const load = useCallback(async () => {
-        const id = ++current.current;
-        try {
-            const data = await inspect();
-            if (id !== current.current) return;
-            setInventory(data);
-            setError("");
-            setStamp(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
-        } catch (e) {
-            if (id === current.current)
-                setError(
-                    e instanceof Error ? e.message : "刷新失败，当前为旧数据",
-                );
-        }
-    }, []);
-    useEffect(() => {
-        void load();
-        const timer = setInterval(load, 30000);
-        return () => clearInterval(timer);
-    }, [load]);
-    useEffect(() => {
-        let active = true;
-        void preview(edge)
-            .then((groups) => {
-                if (active) setJson(JSON.stringify(groups, null, 2));
-            })
-            .catch(() => {
-                if (active) setJson("读取失败，请检查服务状态。");
-            });
-        return () => {
-            active = false;
-        };
-    }, [edge, inventory]);
-    const nodes = inventory?.nodes ?? [];
-    const canWrite = inventory?.user.role === Role.Admin && !error;
-    const filtered = nodes.filter(
-        (n) =>
-            (status === ALL || n.state === status) &&
-            [n.name, n.region, n.node_id, n.snapshot_addr].some((field) =>
-                field.toLowerCase().includes(query.toLowerCase()),
-            ),
+    const [selection, setSelection] = useState<Selection>();
+
+    const sessionQuery = useQuery(sessionQueryOptions());
+    const nodesQuery = useQuery(nodesQueryOptions());
+    const watermarksQuery = useQuery(watermarksQueryOptions());
+    const gapsQuery = useQuery(gapsQueryOptions());
+    const targetsQuery = useQuery(targetsQueryOptions(edge));
+
+    const user = sessionQuery.data;
+    const nodes = nodesQuery.data ?? [];
+    const primaryError =
+        sessionQuery.error ??
+        nodesQuery.error ??
+        watermarksQuery.error ??
+        gapsQuery.error;
+    const hasInventoryError =
+        sessionQuery.isError ||
+        nodesQuery.isError ||
+        watermarksQuery.isError ||
+        gapsQuery.isError;
+    const errorMessage =
+        primaryError instanceof Error
+            ? primaryError.message
+            : hasInventoryError
+              ? "刷新失败，当前显示旧数据"
+              : "";
+    const canWrite = user?.role === Role.Admin && !hasInventoryError;
+    const lastUpdated = formatClockTime(
+        Math.max(
+            sessionQuery.dataUpdatedAt,
+            nodesQuery.dataUpdatedAt,
+            watermarksQuery.dataUpdatedAt,
+            gapsQuery.dataUpdatedAt,
+        ),
     );
-    function item(n: NodeRow) {
-        return (
-            <details key={n.node_id}>
-                <summary className="flex gap-3 px-5 py-4 items-center hover:bg-slate-50 cursor-pointer">
-                    <div className="size-10 rounded-xl bg-slate-100 grid place-items-center shrink-0">
-                        <Server size={19} className="text-slate-500" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                        <b className="block truncate">{n.name}</b>
-                        <small>
-                            {n.node_id} · {n.region}
-                        </small>
-                    </div>
-                    <div className="w-36 hidden md:block">
-                        <span className="font-mono text-xs">
-                            {n.snapshot_addr}
-                        </span>
-                        <small>
-                            {n.mode === Mode.EdgePush ? "边缘推送" : "中心抓取"}
-                        </small>
-                    </div>
-                    <div className="w-24 hidden sm:block text-xs">
-                        {n.state === Status.Retired
-                            ? "已归档"
-                            : n.offline
-                              ? "心跳超时"
-                              : n.heartbeat_at
-                                ? "心跳正常"
-                                : "等待心跳"}
-                        <small>{n.version ?? "—"}</small>
-                    </div>
-                    <Badge className={n.state}>
-                        <i />
-                        {names[n.state]}
-                    </Badge>
-                    <ChevronDown size={15} />
-                </summary>
-                <div className="border-t border-dashed px-5 py-4 bg-slate-50 text-xs leading-6 text-slate-600 break-all">
-                    <p>
-                        修订 {n.revision} · {n.mode} · {n.snapshot_addr} · 权重{" "}
-                        {n.weight} · {n.public ? "公开" : "内部"}
-                    </p>
-                    <p>
-                        心跳 {date(n.heartbeat_at)} · 快照成功 {date(n.last_ok)}{" "}
-                        · 落盘 {date(n.durable_at)}
-                    </p>
-                    <p>
-                        服务 {n.server_id} · 来源 {n.source_id} · 实例{" "}
-                        {n.instance_id}
-                    </p>
-                    <p>指纹 {n.auth_fp}</p>
-                    {canWrite && n.state !== Status.Retired && (
-                        <div className="flex flex-wrap gap-2 mt-3">
-                            {actions[n.state].map((a) => (
-                                <Button
-                                    key={a}
-                                    size="sm"
-                                    variant={
-                                        a === Action.Approve
-                                            ? "default"
-                                            : "outline"
-                                    }
-                                    onClick={() =>
-                                        setSelection({ node: n, action: a })
-                                    }
-                                >
-                                    {titles[a]}
-                                </Button>
-                            ))}
-                        </div>
-                    )}
-                </div>
-            </details>
-        );
+    const isRefreshing =
+        sessionQuery.isFetching ||
+        nodesQuery.isFetching ||
+        watermarksQuery.isFetching ||
+        gapsQuery.isFetching ||
+        targetsQuery.isFetching;
+
+    const filtered = useMemo(() => {
+        const needle = query.trim().toLowerCase();
+        return nodes
+            .filter(
+                (n) =>
+                    (statusFilter === ALL_STATUS || n.state === statusFilter) &&
+                    (!needle ||
+                        [n.name, n.region, n.node_id, n.snapshot_addr].some(
+                            (field) => field.toLowerCase().includes(needle),
+                        )),
+            )
+            .toSorted((a, b) => {
+                // Surface offline active/draining nodes and pending approvals first
+                const aAlert = a.offline && a.state !== Status.Retired ? 0 : 1;
+                const bAlert = b.offline && b.state !== Status.Retired ? 0 : 1;
+                if (aAlert !== bAlert) return aAlert - bAlert;
+                const aPending = a.state === Status.Pending ? 0 : 1;
+                const bPending = b.state === Status.Pending ? 0 : 1;
+                return aPending - bPending;
+            });
+    }, [nodes, statusFilter, query]);
+
+    const hasActiveFilters = statusFilter !== ALL_STATUS || query.trim() !== "";
+
+    function handleRefresh() {
+        void sessionQuery.refetch();
+        void nodesQuery.refetch();
+        void watermarksQuery.refetch();
+        void gapsQuery.refetch();
+        void targetsQuery.refetch();
     }
+
     return (
-        <>
-            <header>
-                <div className="container-shell flex items-center gap-3 h-16">
-                    <span className="bg-primary text-white rounded-xl p-2">
-                        <Radio size={22} />
-                    </span>
-                    <b className="text-lg">Moe Next</b>
-                    <span className="ml-2 pl-5 border-l text-slate-500">
-                        管理控制台
-                    </span>
-                    <div className="ml-auto flex items-center gap-2">
-                        <ShieldCheck size={16} />
-                        {inventory?.user.subject}
-                        <span className="hidden sm:block text-slate-500">
-                            {canWrite ? "操作员" : "只读"}
+        <div className="min-h-dvh bg-background text-foreground">
+            <header className="sticky top-0 z-30 border-b bg-card/90 backdrop-blur-md">
+                <div className="mx-auto flex h-16 w-[94%] max-w-[1290px] items-center gap-3">
+                    <div className="flex items-center gap-2.5">
+                        <span className="grid size-9 place-items-center rounded-xl bg-primary text-primary-foreground shadow-xs">
+                            <Radio className="size-5" />
                         </span>
+                        <span className="text-base font-bold tracking-tight">
+                            Moe Next
+                        </span>
+                        <span className="hidden border-l pl-3 text-sm text-muted-foreground sm:inline">
+                            管理控制台
+                        </span>
+                    </div>
+
+                    <div className="ml-auto flex items-center gap-2">
+                        {user && (
+                            <div className="flex items-center gap-2 rounded-lg border bg-muted/40 px-2.5 py-1 text-xs">
+                                <ShieldCheck className="size-3.5 text-primary" />
+                                <span className="max-w-28 truncate font-medium sm:max-w-none">
+                                    {user.subject}
+                                </span>
+                                <Badge
+                                    variant={canWrite ? "secondary" : "outline"}
+                                    className="hidden sm:inline-flex px-1.5 py-0 text-[11px]"
+                                >
+                                    {canWrite ? "操作员" : "只读"}
+                                </Badge>
+                            </div>
+                        )}
+                        <ThemeToggle />
                     </div>
                 </div>
             </header>
-            <main className="container-shell py-8">
-                <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+
+            <main className="mx-auto w-[94%] max-w-[1290px] space-y-5 py-7">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <h1 className="text-2xl font-bold tracking-tight">
                             节点管理
                         </h1>
-                        <small>
-                            每 30 秒自动刷新 · 上次同步 {stamp || "—"}
-                        </small>
+                        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                            每 30 秒自动同步 · 上次更新 {lastUpdated}
+                        </p>
                     </div>
-                    <div className="flex gap-2">
-                        <Button onClick={load} variant="outline">
-                            <RefreshCw />
+                    <div className="flex items-center gap-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            onClick={handleRefresh}
+                            disabled={isRefreshing}
+                        >
+                            <RefreshCw
+                                className={cn(
+                                    "size-4",
+                                    isRefreshing && "animate-spin",
+                                )}
+                            />
                             刷新
                         </Button>
                         {canWrite && (
                             <Button
+                                type="button"
                                 onClick={() =>
                                     setSelection({ action: Action.Create })
                                 }
                             >
-                                <Plus />
+                                <Plus className="size-4" />
                                 添加节点
                             </Button>
                         )}
                     </div>
                 </div>
-                {error && (
-                    <p role="alert" className="mb-4 text-red-700">
-                        {error}
-                    </p>
+
+                {errorMessage && (
+                    <Alert variant="destructive">
+                        <AlertCircle className="size-4" />
+                        <AlertTitle>数据同步异常</AlertTitle>
+                        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                            <span>{errorMessage}</span>
+                            <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                onClick={handleRefresh}
+                            >
+                                重试
+                            </Button>
+                        </AlertDescription>
+                    </Alert>
                 )}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
-                    {states.map((state) => (
-                        <button
-                            key={state}
-                            aria-pressed={status === state}
-                            className="card stat"
-                            onClick={() =>
-                                setStatus(status === state ? ALL : state)
-                            }
-                        >
-                            <span className={state}>
-                                <i />
-                                {names[state]}
-                            </span>
-                            <strong>
-                                {nodes.filter((n) => n.state === state).length}
-                            </strong>
-                        </button>
-                    ))}
-                </div>
-                <div className="grid lg:grid-cols-[minmax(0,1fr)_370px] gap-5 items-start">
-                    <article className="card overflow-hidden">
-                        <div className="flex flex-wrap gap-3 items-center p-5">
-                            <h2>
-                                节点清单{" "}
-                                <span className="text-slate-500 text-xs">
+
+                <StatusOverview
+                    nodes={nodes}
+                    selected={statusFilter}
+                    onSelect={setStatusFilter}
+                />
+
+                <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_370px]">
+                    <Card className="gap-0 overflow-hidden py-0">
+                        <CardHeader className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                            <div className="flex items-center gap-2">
+                                <CardTitle className="text-base">
+                                    节点清单
+                                </CardTitle>
+                                <Badge
+                                    variant="secondary"
+                                    className="font-mono tabular-nums"
+                                >
                                     {filtered.length} / {nodes.length}
-                                </span>
-                            </h2>
-                            <div className="ml-auto relative w-48">
-                                <Search
-                                    className="absolute top-2.5 left-3 text-slate-500"
-                                    size={16}
-                                />
-                                <Input
-                                    className="pl-9"
-                                    type="search"
-                                    placeholder="名称、区域或 ID"
-                                    value={query}
-                                    onChange={(e) => setQuery(e.target.value)}
-                                />
-                            </div>
-                            <select
-                                aria-label="状态筛选"
-                                value={status}
-                                onChange={(e) =>
-                                    setStatus(
-                                        states.find(
-                                            (s) => s === e.target.value,
-                                        ) ?? ALL,
-                                    )
-                                }
-                            >
-                                <option value={ALL}>全部状态</option>
-                                {states.map((s) => (
-                                    <option key={s} value={s}>
-                                        {names[s]}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-                        {filtered.map(item)}
-                        {!filtered.length && (
-                            <div className="border-t p-14 text-center text-slate-500">
-                                {inventory ? "暂无匹配的节点" : "正在读取节点…"}
-                            </div>
-                        )}
-                    </article>
-                    <aside className="grid gap-5 min-w-0">
-                        <article className="card p-5 min-w-0">
-                            <h2>
-                                <Braces size={18} />
-                                服务发现预览{" "}
-                                <Badge variant="secondary" className="ml-auto">
-                                    HTTP SD
                                 </Badge>
-                            </h2>
-                            <select
-                                aria-label="采集端视角"
-                                className="my-4 w-full"
-                                value={edge}
-                                onChange={(e) => {
-                                    setJson("读取中…");
-                                    setEdge(e.target.value);
-                                }}
-                            >
-                                <option value="">中心采集器</option>
-                                {nodes
-                                    .filter((n) => n.mode === Mode.EdgePush)
-                                    .map((n) => (
-                                        <option
-                                            key={n.node_id}
-                                            value={n.node_id}
+                            </div>
+
+                            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                                <div className="relative flex-1 sm:w-52 sm:flex-initial">
+                                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                                    <Input
+                                        type="search"
+                                        className="pl-9"
+                                        placeholder="名称、区域、ID 或地址"
+                                        aria-label="搜索节点"
+                                        value={query}
+                                        onChange={(e) =>
+                                            setQuery(e.target.value)
+                                        }
+                                    />
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                    <Select
+                                        value={statusFilter}
+                                        onValueChange={(val) =>
+                                            setStatusFilter(val as StatusFilter)
+                                        }
+                                    >
+                                        <SelectTrigger
+                                            className="w-full sm:w-32"
+                                            aria-label="状态筛选"
                                         >
-                                            边缘端 · {n.node_id}
-                                        </option>
-                                    ))}
-                            </select>
-                            <pre className="bg-slate-900 text-teal-100 p-4 rounded-lg font-mono text-xs leading-5 overflow-auto max-h-96">
-                                {json}
-                            </pre>
-                            <small>GET /internal/sd/targets</small>
-                        </article>
-                        <article className="card p-5">
-                            <h2>
-                                <Database size={17} />
-                                账本巡检
-                                <Badge className="ml-auto" variant="secondary">
-                                    只读
-                                </Badge>
-                            </h2>
-                            <div className="mt-4">
-                                {inventory?.marks.map((m) => (
-                                    <p key={m.scope}>
-                                        {m.scope} · 第 {m.generation} 代{" "}
-                                        <small>{date(m.sealed_before)}</small>
-                                    </p>
-                                ))}
-                                {!inventory?.marks.length && (
-                                    <small>暂无已发布的结账水位</small>
-                                )}
-                                {inventory?.gaps.map((g) => (
-                                    <small key={JSON.stringify(g)}>
-                                        缺口 · {g.node_id} / {g.site} ·{" "}
-                                        {date(g.hour_utc)}
-                                    </small>
-                                ))}
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value={ALL_STATUS}>
+                                                全部状态
+                                            </SelectItem>
+                                            {states.map((s) => (
+                                                <SelectItem key={s} value={s}>
+                                                    {STATUS_LABELS[s]}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+
+                                    {hasActiveFilters && (
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="sm"
+                                            className="shrink-0 text-muted-foreground"
+                                            onClick={() => {
+                                                setStatusFilter(ALL_STATUS);
+                                                setQuery("");
+                                            }}
+                                        >
+                                            <X className="size-3.5" />
+                                            重置
+                                        </Button>
+                                    )}
+                                </div>
                             </div>
-                        </article>
+                        </CardHeader>
+
+                        <CardContent className="p-0">
+                            {nodesQuery.isLoading && !nodesQuery.data ? (
+                                <div className="divide-y border-t">
+                                    {[1, 2, 3, 4].map((i) => (
+                                        <div
+                                            key={i}
+                                            className="flex items-center gap-3 px-5 py-4"
+                                        >
+                                            <Skeleton className="size-9 rounded-lg" />
+                                            <div className="flex-1 space-y-2">
+                                                <Skeleton className="h-4 w-36" />
+                                                <Skeleton className="h-3 w-24" />
+                                            </div>
+                                            <Skeleton className="h-6 w-16 rounded-full" />
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : filtered.length > 0 ? (
+                                <AnimatePresence initial={false}>
+                                    {filtered.map((node) => (
+                                        <motion.div
+                                            key={node.node_id}
+                                            initial={{ opacity: 0 }}
+                                            animate={{ opacity: 1 }}
+                                            exit={{ opacity: 0 }}
+                                            transition={{ duration: 0.16 }}
+                                        >
+                                            <NodeRowItem
+                                                node={node}
+                                                canWrite={canWrite}
+                                                onAction={(target, action) =>
+                                                    setSelection({
+                                                        node: target,
+                                                        action,
+                                                    })
+                                                }
+                                            />
+                                        </motion.div>
+                                    ))}
+                                </AnimatePresence>
+                            ) : (
+                                <div className="flex flex-col items-center justify-center gap-2 border-t px-6 py-14 text-center">
+                                    <p className="text-sm text-muted-foreground">
+                                        {hasActiveFilters
+                                            ? "没有符合当前筛选条件的节点"
+                                            : "当前尚未注册任何节点"}
+                                    </p>
+                                    {hasActiveFilters && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => {
+                                                setStatusFilter(ALL_STATUS);
+                                                setQuery("");
+                                            }}
+                                        >
+                                            清除筛选条件
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
+                        </CardContent>
+                    </Card>
+
+                    <aside className="grid min-w-0 gap-5">
+                        <DiscoveryPreviewCard
+                            nodes={nodes}
+                            edge={edge}
+                            onEdgeChange={setEdge}
+                            groups={targetsQuery.data}
+                            isLoading={targetsQuery.isLoading}
+                            isError={targetsQuery.isError}
+                        />
+                        <LedgerInspectionCard
+                            marks={watermarksQuery.data}
+                            gaps={gapsQuery.data}
+                            isLoading={
+                                watermarksQuery.isLoading || gapsQuery.isLoading
+                            }
+                        />
                     </aside>
                 </div>
             </main>
-            {selection && inventory && (
-                <Editor
+
+            {selection && user && (
+                <NodeMutationDialog
                     selection={selection}
-                    csrf={inventory.user.csrf_token}
-                    close={() => setSelection(undefined)}
-                    done={() => {
-                        setSelection(undefined);
-                        void load();
-                    }}
+                    csrf={user.csrf_token}
+                    onClose={() => setSelection(undefined)}
                 />
             )}
-        </>
+        </div>
     );
 }

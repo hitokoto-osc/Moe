@@ -5,6 +5,7 @@ mod http;
 mod logging;
 pub use bootstrap::run;
 pub mod config;
+pub use http::openapi;
 mod ledger;
 mod registry;
 mod storage;

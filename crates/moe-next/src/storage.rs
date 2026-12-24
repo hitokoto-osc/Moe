@@ -11,10 +11,14 @@ mod write;
 use crate::registry::{Proof, Result, model::*};
 pub use database::{Reader, inspect, open};
 use serde::Serialize;
+use utoipa::ToSchema;
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct Mark {
+    /// Latest independently confirmed generation, or null before first publication.
+    #[schema(required = true)]
     published_generation: Option<i64>,
+    /// True until a backup receipt covers the current generation.
     awaiting_backup: bool,
     scope: String,
     sealed_before: i64,
@@ -22,7 +26,7 @@ pub struct Mark {
     migration_id: String,
     manifest_hash: String,
 }
-#[derive(sea_orm::FromQueryResult, Serialize)]
+#[derive(sea_orm::FromQueryResult, Serialize, ToSchema)]
 pub struct Gap {
     node_id: String,
     site: String,

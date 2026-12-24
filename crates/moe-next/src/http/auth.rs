@@ -13,6 +13,7 @@ use hmac::{Hmac, Mac};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use utoipa::ToSchema;
 use zeroize::Zeroizing;
 
 const GATEWAY_KEY: HeaderName = HeaderName::from_static("x-moe-gateway-key");
@@ -117,7 +118,7 @@ impl Machine {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct Session {
     subject: NodeId,
     role: Role,

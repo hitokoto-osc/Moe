@@ -18,17 +18,26 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.10
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: webui/package-lock.json
+          cache: pnpm
+          cache-dependency-path: webui/pnpm-lock.yaml
       - name: Build SPA and generate route types
         working-directory: webui
         run: |
-          npm ci --no-audit --no-fund
-          npm run build
-          npm run typecheck
+          pnpm install --frozen-lockfile
+          pnpm run codegen
+          git diff --exit-code -- src/generated/admin
+          pnpm run build
+          pnpm run typecheck
+      - name: Check WebUI formatting
+        if: runner.os == 'Linux'
+        working-directory: webui
+        run: pnpm run format:check
       - run: rustup show active-toolchain
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

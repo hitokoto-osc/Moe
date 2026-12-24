@@ -1,14 +1,16 @@
 use super::model::*;
 use serde::Serialize;
 use std::net::SocketAddr;
+use utoipa::ToSchema;
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct Group {
+    #[schema(value_type = Vec<String>, min_items = 1, max_items = 1)]
     targets: [SocketAddr; 1],
     labels: Labels,
 }
-#[derive(Serialize)]
-struct Labels {
+#[derive(Serialize, ToSchema)]
+pub struct Labels {
     __meta_moe_node_id: NodeId,
     __meta_moe_mode: Mode,
 }

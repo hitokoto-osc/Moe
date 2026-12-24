@@ -5,6 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
+use utoipa::ToSchema;
 pub type HttpError = Error;
 pub type Reply<T> = Result<TypedResponse<T>, HttpError>;
 
@@ -41,8 +42,8 @@ impl<T: Serialize> IntoResponse for TypedResponse<T> {
         response
     }
 }
-#[derive(Serialize)]
-struct Failure {
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Failure {
     code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<Revision>,

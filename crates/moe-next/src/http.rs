@@ -1,6 +1,7 @@
 mod admin;
 mod auth;
 mod error;
+mod openapi;
 mod public_v1;
 mod public_v2;
 mod remote;
@@ -21,6 +22,7 @@ use axum::{
     routing::get,
 };
 use error::{Reply, TypedResponse};
+pub use openapi::spec as openapi;
 use serde::Serialize;
 use std::sync::Arc;
 

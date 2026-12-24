@@ -34,18 +34,46 @@ pub(crate) struct Status {
     child_status: Option<Vec<ServerStatus>>,
 }
 
+const WIDE_COUNTER_NOTE: &str = "Non-negative integer counter (wide u128 live sum; JS clients may lose precision above 2^53-1 — use /v2/statistic decimal strings for permanent exact totals)";
+
+fn wide_counter_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    utoipa::openapi::schema::ObjectBuilder::new()
+        .schema_type(utoipa::openapi::schema::Type::Integer)
+        .minimum(Some(0))
+        .description(Some(WIDE_COUNTER_NOTE))
+        .into()
+}
+
+fn wide_counter_array_schema(
+    len: usize,
+) -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    utoipa::openapi::schema::ArrayBuilder::new()
+        .items(wide_counter_schema())
+        .min_items(Some(len))
+        .max_items(Some(len))
+        .into()
+}
+
+fn day_map_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    wide_counter_array_schema(24)
+}
+
+fn five_minutes_map_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    wide_counter_array_schema(5)
+}
+
 // Wide accumulators preserve exact sums across u64 peers.
 #[derive(Default, Deserialize, Serialize, ToSchema)]
 pub(crate) struct Series<T = u128> {
-    #[schema(value_type = u64)]
+    #[schema(schema_with = wide_counter_schema)]
     total: T,
-    #[schema(value_type = u64)]
+    #[schema(schema_with = wide_counter_schema)]
     past_minute: T,
-    #[schema(value_type = u64)]
+    #[schema(schema_with = wide_counter_schema)]
     past_hour: T,
-    #[schema(value_type = u64)]
+    #[schema(schema_with = wide_counter_schema)]
     past_day: T,
-    #[schema(value_type = [u64; 24])]
+    #[schema(schema_with = day_map_schema)]
     day_map: [T; 24],
 }
 impl Series {
@@ -64,7 +92,7 @@ pub(crate) struct All<T = u128> {
     #[serde(flatten)]
     #[schema(value_type = Series)]
     series: Series<T>,
-    #[schema(value_type = [u64; 5])]
+    #[schema(schema_with = five_minutes_map_schema)]
     five_minutes_map: [T; 5],
 }
 #[derive(Deserialize)]

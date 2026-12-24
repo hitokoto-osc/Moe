@@ -180,9 +180,11 @@
                 "type": "array",
                 "items": {
                   "type": "integer",
-                  "format": "int64",
+                  "description": "Non-negative integer counter (wide u128 live sum; JS clients may lose precision above 2^53-1 — use /v2/statistic decimal strings for permanent exact totals)",
                   "minimum": 0
-                }
+                },
+                "maxItems": 5,
+                "minItems": 5
               }
             }
           }
@@ -205,7 +207,9 @@
         }
       },
       "Empty": {
-        "type": "object"
+        "type": "object",
+        "additionalProperties": false,
+        "maxProperties": 0
       },
       "Envelope_V1StatisticData": {
         "type": "object",
@@ -441,28 +445,30 @@
             "type": "array",
             "items": {
               "type": "integer",
-              "format": "int64",
+              "description": "Non-negative integer counter (wide u128 live sum; JS clients may lose precision above 2^53-1 — use /v2/statistic decimal strings for permanent exact totals)",
               "minimum": 0
-            }
+            },
+            "maxItems": 24,
+            "minItems": 24
           },
           "past_day": {
             "type": "integer",
-            "format": "int64",
+            "description": "Non-negative integer counter (wide u128 live sum; JS clients may lose precision above 2^53-1 — use /v2/statistic decimal strings for permanent exact totals)",
             "minimum": 0
           },
           "past_hour": {
             "type": "integer",
-            "format": "int64",
+            "description": "Non-negative integer counter (wide u128 live sum; JS clients may lose precision above 2^53-1 — use /v2/statistic decimal strings for permanent exact totals)",
             "minimum": 0
           },
           "past_minute": {
             "type": "integer",
-            "format": "int64",
+            "description": "Non-negative integer counter (wide u128 live sum; JS clients may lose precision above 2^53-1 — use /v2/statistic decimal strings for permanent exact totals)",
             "minimum": 0
           },
           "total": {
             "type": "integer",
-            "format": "int64",
+            "description": "Non-negative integer counter (wide u128 live sum; JS clients may lose precision above 2^53-1 — use /v2/statistic decimal strings for permanent exact totals)",
             "minimum": 0
           }
         }

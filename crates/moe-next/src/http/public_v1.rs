@@ -41,8 +41,20 @@ impl<T> Envelope<T> {
         }
     }
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize)]
 pub(super) struct Empty {}
+impl utoipa::PartialSchema for Empty {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::schema::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::Object)
+            .additional_properties(Some(
+                utoipa::openapi::schema::AdditionalProperties::FreeForm(false),
+            ))
+            .max_properties(Some(0))
+            .into()
+    }
+}
+impl utoipa::ToSchema for Empty {}
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(super) enum Data {

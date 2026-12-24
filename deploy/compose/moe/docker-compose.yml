@@ -31,7 +31,7 @@ services:
       - -retentionPeriod=${VM_RETENTION:-90d}
 
   vm-read:
-    image: nginx:1.30-alpine
+    image: nginx:1.31-alpine
     networks: [center]
     ports:
       - "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:18080"

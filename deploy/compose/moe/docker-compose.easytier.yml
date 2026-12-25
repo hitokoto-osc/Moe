@@ -63,7 +63,7 @@ services:
     entrypoint: ["/bin/sh", "/etc/moe/entrypoint.sh"]
 
   victoriametrics:
-    image: victoriametrics/victoria-metrics:v1.122.0
+    image: victoriametrics/victoria-metrics:v1.159.0
     networks: [center]
     restart: unless-stopped
     volumes:

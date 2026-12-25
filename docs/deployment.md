@@ -1,4 +1,9 @@
-# Deploy Moe Next 2.1.2 and Hitokoto API 3.1.0
+# Deploy Moe and Hitokoto API 3.1.0
+
+The new center template requires the image containing `/usr/local/bin/moe`.
+Until the 2.2.0 release updates the pinned image, build this checkout's
+Dockerfile and use that local image for testing. For production, use the
+Compose files bundled with the deployed version.
 
 Use the [center stack](../deploy/compose/moe/) on a dedicated Linux host
 and one [node stack](../deploy/compose/node/) per independent API instance.
@@ -27,13 +32,13 @@ gateways, mTLS termination and route allowlists.
 On an edge node, `hitokoto-api` owns the `edge` bridge namespace and publishes
 only `127.0.0.1:${API_PORT:-8000}:8000`; `vmagent` and the optional
 `otel-collector` share its loopback via `network_mode: "service:hitokoto-api"`.
-At the center, `moe-next`, `victoriametrics`, `vmagent-infra`, `vmalert`,
+At the center, `moe`, `victoriametrics`, `vmagent-infra`, `vmalert`,
 `grafana` and optional `postgres` run directly on the isolated `center` bridge.
 Only the three ports needed by external Nginx are published to host IPv4
 loopback; `victoriametrics:8428`, `vmagent-infra:8429`, `vmalert:8880` and
 `postgres:5432` have no host port mappings.
 
-Inside the center container, `moe-next` binds `0.0.0.0:8080` and `0.0.0.0:8081`
+Inside the center container, `moe` binds `0.0.0.0:8080` and `0.0.0.0:8081`
 (explicitly opted in via `internal.allow_non_loopback: true`, which still
 rejects public IP literals) so Docker's loopback port publishing reaches the
 container, and connects to VictoriaMetrics directly at `victoriametrics:8428`.
@@ -46,8 +51,8 @@ commands.
 
 | Host endpoint | Bridge destination | Container listener |
 | --- | --- | --- |
-| Center `127.0.0.1:8080` | `moe-next:8080` | Moe public `0.0.0.0:8080` |
-| Center `127.0.0.1:8081` | `moe-next:8081` | Moe control `0.0.0.0:8081` |
+| Center `127.0.0.1:8080` | `moe:8080` | Moe public `0.0.0.0:8080` |
+| Center `127.0.0.1:8081` | `moe:8081` | Moe control `0.0.0.0:8081` |
 | Center `127.0.0.1:3000` | `grafana:3000` | Grafana `0.0.0.0:3000` |
 | Node `127.0.0.1:8000` | `hitokoto-api:8000` | Business listener `0.0.0.0:8000` |
 
@@ -74,6 +79,25 @@ The Linux binaries come from the Debian trixie runtime. Run
 the selected Linux binary executable. For Compose, pull versioned images
 after publication and record their digests for rollback. Log in to GHCR
 with read-only package access if the package is private.
+
+### Upgrading existing installations
+
+The binary and Compose service are now `moe`. Existing 1Panel deployments
+can keep `/usr/local/bin/moe-next` as their entrypoint. It is a symlink in
+the new image. When adopting the new template, move your center configuration
+from `moe-next.yml` to `moe.yml` and update local service overrides.
+Stop the old service first so only one writer uses the data volume. The old
+service name remains a network alias. New daily logs use `moe.log`.
+
+Each `MOE_*` override takes precedence over the matching `MOE_NEXT_*`
+variable. Missing or empty values after trimming and removing outer quotes
+fall back to the old name. An invalid nonempty value fails validation.
+Diagnostics always use the new name. This includes credentials, ordinary
+overrides and the migration CLI's database URL. The template also accepts
+the previous `ADMIN_ORIGIN` and `NODE_CIDR` inputs.
+
+Daily and monthly statistics use `Asia/Shanghai`. Hour boundaries remain
+in UTC. Grafana links keep their dashboard UIDs in the new **Moe** folder.
 
 ### Certificates, identity and secrets
 
@@ -104,36 +128,36 @@ with read-only package access if the package is private.
 
 ### Startup checks and single-line PEM values
 
-For `MOE_NEXT_PROBE_CA_PEM`, `MOE_NEXT_PROBE_PEM` and `MOE_NEXT_ISSUER_CA_PEM`, inject the
+For `MOE_PROBE_CA_PEM`, `MOE_PROBE_PEM` and `MOE_ISSUER_CA_PEM`, inject the
 original multiline PEM whenever possible. For single-line inputs, replace
 each line break with literal `\n` or `\r\n`, or use standard Base64 of
 the entire original PEM bundle including its line breaks, without wrapping.
 All forms undergo the same certificate and key checks. Keep encoded values
 in the secret manager too.
 
-Moe trims surrounding whitespace from each `MOE_NEXT_*` environment value
+Moe trims surrounding whitespace from each `MOE_*` environment value
 and removes one matching pair of outer single or double quotes. This covers
 quotes preserved by some panels and `env_file` readers. Unmatched outer
 quotes fail validation. YAML file values follow the usual YAML rules.
 
-For deployments without certificate mounts, set `MOE_NEXT_PROBE_CA_PEM`
+For deployments without certificate mounts, set `MOE_PROBE_CA_PEM`
 to the trusted snapshot CA certificates only. A nonempty value takes
 precedence over `security.probe_ca`, even if the file is missing. Invalid
 inline certificates fail validation. An unset or empty value keeps the file
 setting. Supply the client chain and private key separately in
-`MOE_NEXT_PROBE_PEM`.
+`MOE_PROBE_PEM`.
 
-The example Compose entrypoint reads credentials from mounted files.
-For an environment-only setup in 1Panel, set the service entrypoint to
-`["/usr/local/bin/moe-next"]` and inject `MOE_NEXT_GATEWAY_KEY`,
-`MOE_NEXT_PROBE_PEM` and `MOE_NEXT_PROBE_CA_PEM` into the container.
-Pass `MOE_NEXT_DATABASE` too if you previously used the database URL file.
+The example Compose entrypoint uses mounted credentials when the
+corresponding environment values are absent. For an environment-only
+setup in 1Panel, inject `MOE_GATEWAY_KEY`,
+`MOE_PROBE_PEM` and `MOE_PROBE_CA_PEM` into the container.
+Pass `MOE_DATABASE` too if you previously used the database URL file.
 Keep the configuration mount. Restrict access to container inspection
 and rendered Compose output because both can expose credentials.
 
-Run `moe-next --check-config` with the same environment and mounts as the
+Run `moe --check-config` with the same environment and mounts as the
 service. This validates supplied credentials and also accepts templates
-that omit them. At startup, `MOE_NEXT_GATEWAY_KEY` is required and must
+that omit them. At startup, `MOE_GATEWAY_KEY` is required and must
 contain 64 lowercase hexadecimal characters. Configure the probe CA
 and client identity together. On failure, check stderr for the field
 or override name and expected format. Invalid YAML and unknown keys get a
@@ -142,21 +166,21 @@ generic diagnostic to avoid exposing input.
 ### Service logs and writable directories
 
 The center Compose example sends Moe tracing events to stdout only.
-Use `docker compose logs -f moe-next` or the container log viewer in
+Use `docker compose logs -f moe` or the container log viewer in
 1Panel. Startup diagnostics still go to stderr. For existing configurations
 without a `logging` section, Moe keeps daily files and also enables stdout.
 
 | Setting | Environment override | Default and accepted values |
 | --- | --- | --- |
-| `logging.level` | `MOE_NEXT_LOGGING__LEVEL` | `info`. Choose `trace`, `debug`, `info`, `warn` or `error` |
-| `logging.format` | `MOE_NEXT_LOGGING__FORMAT` | `text` or `json`, default `text` |
-| `logging.stdout` | `MOE_NEXT_LOGGING__STDOUT` | `true` or `false`, default `true` |
-| `logging.file.enabled` | `MOE_NEXT_LOGGING__FILE__ENABLED` | `true` by default, `false` in Compose |
-| `logging.file.dir` | `MOE_NEXT_LOGGING__FILE__DIR` | `log` relative to the working directory, or an absolute path |
-| `logging.file.max_files` | `MOE_NEXT_LOGGING__FILE__MAX_FILES` | `7` daily files including the current one, range 1–65535 |
+| `logging.level` | `MOE_LOGGING__LEVEL` | `info`. Choose `trace`, `debug`, `info`, `warn` or `error` |
+| `logging.format` | `MOE_LOGGING__FORMAT` | `text` or `json`, default `text` |
+| `logging.stdout` | `MOE_LOGGING__STDOUT` | `true` or `false`, default `true` |
+| `logging.file.enabled` | `MOE_LOGGING__FILE__ENABLED` | `true` by default, `false` in Compose |
+| `logging.file.dir` | `MOE_LOGGING__FILE__DIR` | `log` relative to the working directory, or an absolute path |
+| `logging.file.max_files` | `MOE_LOGGING__FILE__MAX_FILES` | `7` daily files including the current one, range 1–65535 |
 
 Both outputs share the level and format. To enable persistent logs in the
-center stack, set `logging.file.enabled` to `true` in `moe-next.yml`.
+center stack, set `logging.file.enabled` to `true` in `moe.yml`.
 The default directory is then `/data/log` on the data volume. Moe creates
 missing directories for enabled file logs and for writable SQLite files
 before opening them. The container user needs permission to create and
@@ -165,7 +189,7 @@ write those directories. `--check-config` does not create them.
 ### Optional node signing with a dedicated intermediate CA
 
 The 2.1.2 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
-and the one-time issuance modal in `/admin/ui/`. Leave `MOE_NEXT_ISSUER_CA_PEM`
+and the one-time issuance modal in `/admin/ui/`. Leave `MOE_ISSUER_CA_PEM`
 unset for manual operation. This signing key is independent of the probe
 client identity and the gateway key. Those credentials are still required.
 
@@ -200,14 +224,14 @@ client identity and the gateway key. Those credentials are still required.
    certificates in order and exactly one matching PKCS#8 private key.
    Prefer omitting the public root from the served chain.
 4. Have the deployment secret manager inject the bundle as
-   `MOE_NEXT_ISSUER_CA_PEM`. For Compose, a private override can pass through
+   `MOE_ISSUER_CA_PEM`. For Compose, a private override can pass through
    a variable that the deployment runner already holds in its environment.
 
    ```yaml
    services:
-     moe-next:
+     moe:
        environment:
-         MOE_NEXT_ISSUER_CA_PEM:
+         MOE_ISSUER_CA_PEM:
    ```
 
    Restrict access to the process environment and Docker daemon. Container
@@ -240,11 +264,11 @@ certificates valid.
 ## 2. Start the center
 
 From `deploy/compose/moe`, copy `.env.example` to `.env`. Set
-`ADMIN_ORIGIN` to the exact HTTPS browser origin without a path or trailing
-slash. Set `NODE_CIDR` to the permitted RFC1918 range and configure
+`MOE_SECURITY__ORIGIN` to the exact HTTPS browser origin without a path or trailing
+slash. Set `MOE_SECURITY__ALLOWED_CIDR` to the permitted RFC1918 range and configure
 `ALERTMANAGER_URL` for a private Alertmanager reachable from the bridge.
 A loopback URL there would point to the center container namespace. Edit
-[moe-next.yml](../deploy/compose/moe/moe-next.yml) for additional CIDRs.
+[moe.yml](../deploy/compose/moe/moe.yml) for additional CIDRs.
 The example retains 90 days of raw samples. Size the disk for your traffic
 and monitor free space before extending retention.
 
@@ -287,12 +311,12 @@ Use an isolated, tested database migration plan for a later switch.
 ```sh
 docker compose config --quiet
 docker compose pull
-docker compose run --rm --no-deps -T moe-next --check-config
+docker compose run --rm --no-deps -T moe --check-config
 docker compose up -d
 docker compose ps
 curl -fsS http://127.0.0.1:8080/healthz
 curl -fsS http://127.0.0.1:8080/status/ >/dev/null
-docker compose exec -T moe-next curl -fsS http://victoriametrics:8428/health
+docker compose exec -T moe curl -fsS http://victoriametrics:8428/health
 ```
 
 The first service startup applies the shared migrations. Confirm a request
@@ -480,10 +504,10 @@ before scheduling an hour. The old live sum alone cannot prove the baseline.
 umask 077
 EVIDENCE=/srv/moe-cutover
 docker compose up -d victoriametrics
-docker compose stop moe-next
-docker compose run --rm --no-deps -T moe-next --freeze \
+docker compose stop moe
+docker compose run --rm --no-deps -T moe --freeze \
   < "$EVIDENCE/freeze.json" > "$EVIDENCE/frozen.json"
-docker compose run --rm --no-deps -T moe-next --inspect-ledger \
+docker compose run --rm --no-deps -T moe --inspect-ledger \
   > "$EVIDENCE/inspected.json"
 diff -u "$EVIDENCE/frozen.json" "$EVIDENCE/inspected.json"
 jq '{generation, sealed_before, totals}' "$EVIDENCE/inspected.json"
@@ -494,7 +518,7 @@ balances and the reviewed manifest. A repeated identical freeze is
 idempotent. Stop on a conflict. Never lower a previously published total
 or hand-edit database rows to force acceptance.
 
-Restart with `docker compose up -d moe-next`, let agents drain and obtain
+Restart with `docker compose up -d moe`, let agents drain and obtain
 an independently verified backup. The authority must restore the backup,
 compare `--inspect-ledger` to the frozen evidence and publication history,
 verify the drain boundary, persist the decision outside this host, then
@@ -505,7 +529,7 @@ and `confirmed_at`. An upload success alone is insufficient. Keep this
 process running for later generations.
 
 ```sh
-docker compose run --rm --no-deps -T moe-next --verify-recovery
+docker compose run --rm --no-deps -T moe --verify-recovery
 curl -fsS http://127.0.0.1:8080/v1/statistic | jq '.code'
 curl -fsS 'http://127.0.0.1:8080/v2/statistic?site=all' | jq '{generation,total,sealed_before,gaps}'
 ```
@@ -514,7 +538,7 @@ Compare `total` as a decimal string for all scopes. Use an arbitrary-precision
 integer tool for arithmetic. Check the admin watermarks and gaps, clock
 offsets and delayed writes. Reconciliation runs on startup and hourly at
 ten minutes past. For a supervised catch-up stop the writer, run
-`docker compose run --rm --no-deps -T moe-next --reconcile` and restart it.
+`docker compose run --rm --no-deps -T moe --reconcile` and restart it.
 Keep the previous service available for comparison for at least seven days.
 Switch public traffic only after all confirmed totals have reached their
 previous high-water marks and unexplained differences are resolved.
@@ -539,14 +563,14 @@ location / { return 404; }
   Check a published v2 trend using paired Unix hour boundaries, at most
   744 points and no more than 12 calendar months. Review coverage gaps.
 - [ ] Restrict VictoriaMetrics `:8428` strictly to the private `center` bridge
-  (no host port mapping). `moe-next`, `grafana`, `vmalert` and `vmagent-infra`
+  (no host port mapping). `moe`, `grafana`, `vmalert` and `vmagent-infra`
   connect directly to `http://victoriametrics:8428` over Compose DNS. If an
   external reader ever needs access, place it behind an external Nginx proxy
   with route allowlists (`/api/v1/export` vs PromQL read endpoints) and
   concurrency limits.
 - [ ] Open Grafana through your external authenticated Nginx gateway to
   `127.0.0.1:3000`. Confirm both dashboards
-  in **Moe Next** and check `up{job=~"vmagent|victoriametrics"}` and
+  in **Moe** and check `up{job=~"vmagent|victoriametrics"}` and
   `count by (node_id) (process_start_time_seconds{job="hitokoto"})`.
   Compare live QPS, header P99, sites and bundle timestamps with the nodes.
 - [ ] The infrastructure agent initially monitors itself and local VM.
@@ -602,7 +626,7 @@ node redb volumes, queue volumes, gateway policy and certificate material.
    10001:10001 or point the isolated database URI at the restored PostgreSQL
    cluster. Mount the independently retained receipt and matching identity
    files. Run the read-only `--inspect-ledger` and `--verify-recovery`
-   commands above with `docker compose run --rm --no-deps -T moe-next`. Compare the manifest, generation, all balances and
+   commands above with `docker compose run --rm --no-deps -T moe`. Compare the manifest, generation, all balances and
    watermarks against the last external publication. Reject stale or
    unverifiable restores.
 3. Restore VM and confirm the export query window, deduplicate shared

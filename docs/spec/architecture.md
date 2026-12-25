@@ -1,4 +1,4 @@
-# Moe Next architecture
+# Moe architecture
 
 ## Four surfaces on two listeners
 
@@ -13,7 +13,7 @@ Bind both sockets before serving. A failed listener cancels its sibling. On SIGI
 
 ## Deployment
 
-Build [both frontends](../../README.md#build-and-run-locally), then run `cargo build --locked --release`. Copy `crates/moe-next/config.example.yml` to `config.yml` in the working directory. Overrides use double underscores, e.g. `MOE_NEXT_PUBLIC__PORT`. Use a dedicated service account, local persistent volume and private network namespace shared only with the trusted gateway. Provision `MOE_NEXT_GATEWAY_KEY` as 32 random bytes encoded in lower-case hex via a secret manager. Supply the probe client certificate chain and private key together as PEM in `MOE_NEXT_PROBE_PEM` and configure the private CA file and allowed private CIDR before approval. Without probe credentials enrollment stays pending. Never expose the raw control socket. Follow the [identity contract](service-discovery-protocol.md) before opening gateway routes.
+Build [both frontends](../../README.md#build-and-run-locally), then run `cargo build --locked --release`. Copy `crates/moe-next/config.example.yml` to `config.yml` in the working directory. Overrides use double underscores, e.g. `MOE_PUBLIC__PORT`. Use a dedicated service account, local persistent volume and private network namespace shared only with the trusted gateway. Provision `MOE_GATEWAY_KEY` as 32 random bytes encoded in lower-case hex via a secret manager. Supply the probe client certificate chain and private key together as PEM in `MOE_PROBE_PEM` and configure the private CA file and allowed private CIDR before approval. Without probe credentials enrollment stays pending. Never expose the raw control socket. Follow the [identity contract](service-discovery-protocol.md) before opening gateway routes.
 
 ## Embedded admin application
 
@@ -31,4 +31,4 @@ The `status-ui/` project consumes the [public API](../../crates/moe-next/public.
 
 Phase B polls private HTTPS `:9443/snapshot` every 6 s with bounded concurrency and archives UTC anchors immediately. Publish an immutable, node-ID ordered view of public nodes. Keep children and child_status aligned, merge all six allowed hosts from the first sample, compare semver, clear recovered failures and stamp merge completion in milliseconds. Preserve legacy CORS, the 30 minute cache, HTTP 200 code -1 on miss and code 200 with the [recorded nulls and zero values](v1-compatibility.md) for a completed all-down round.
 
-Phase C verifies remote-write labels against registry identities. Read raw counters via a VictoriaMetrics export gateway. GreptimeDB SQL is reserved for a future reader. Serve summary or at most 744 points over 12 months for all, other or six known sites. UTC hours and Asia/Taipei days and months are half-open. Decimal strings carry totals. Cache normalized reads by generation for 60 s, coalesce misses and reject arbitrary expressions. Return 400 for invalid ranges, 429 for excess load and 503 until published. Only the background ledger writer may advance [settlement](storage.md).
+Phase C verifies remote-write labels against registry identities. Read raw counters via a VictoriaMetrics export gateway. GreptimeDB SQL is reserved for a future reader. Serve summary or at most 744 points over 12 months for all, other or six known sites. UTC hours and Asia/Shanghai days and months are half-open. Decimal strings carry totals. Cache normalized reads by generation for 60 s, coalesce misses and reject arbitrary expressions. Return 400 for invalid ranges, 429 for excess load and 503 until published. Only the background ledger writer may advance [settlement](storage.md).

@@ -64,7 +64,7 @@ follow these steps.
    `datasources/` and `dashboards/` directories under Grafana's provisioning
    root. Mount the two JSON files read-only at
    `/var/lib/grafana/dashboards/hitokoto/`.
-3. Restart Grafana, open **Moe Next**, then check both dashboards with all
+3. Restart Grafana, open **Moe**, then check both dashboards with all
    targets selected. In Explore, verify
    `count by (node_id) (process_start_time_seconds{job="hitokoto"})`
    and `up{job=~"vmagent|victoriametrics"}`. Empty results warrant a check
@@ -86,7 +86,7 @@ follow these steps.
   Equal timestamps cannot verify content identity or the last sync attempt.
   Check sentence counts alongside lag. Checkpoint age measures request
   accounting durability and may be absent before confirmation.
-- **Moe Next pipeline health** aggregates each agent's destinations.
+- **Moe pipeline health** aggregates each agent's destinations.
   Remote write throughput is bytes per second. Total pending bytes include
   disk backlog. Disk backlog counts queued bytes and can differ from
   filesystem allocation. Dropped samples, packets and bytes use separate

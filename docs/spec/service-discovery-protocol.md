@@ -1,4 +1,4 @@
-# Moe Next enrollment and HTTP service discovery v1
+# Moe enrollment and HTTP service discovery v1
 
 The words MUST, SHOULD and MAY are normative. All times use Unix seconds. Send UTF-8 application/json. Reject unknown request fields. Mutations are limited to 16 KiB. Use a deployment timer outside the serving process.
 

@@ -4,7 +4,7 @@
   "description": "HTTP traffic, header latency and bundle rollout. Select All nodes for fleet totals. The site selector applies only to site accounting.",
   "tags": [
     "hitokoto",
-    "moe-next"
+    "moe"
   ],
   "schemaVersion": 39,
   "version": 1,
@@ -19,9 +19,9 @@
     {
       "type": "dashboards",
       "tags": [
-        "moe-next"
+        "moe"
       ],
-      "title": "Moe Next",
+      "title": "Moe",
       "asDropdown": true,
       "includeVars": true,
       "keepTime": true

@@ -117,7 +117,7 @@ pub(crate) enum Field {
     AdditionalCidrs,
     #[strum(
         serialize = "security.probe_ca",
-        message = "expected a readable CA certificate file or MOE_NEXT_PROBE_CA_PEM paired with MOE_NEXT_PROBE_PEM"
+        message = "expected a readable CA certificate file or MOE_PROBE_CA_PEM paired with MOE_PROBE_PEM"
     )]
     ProbeCa,
     #[strum(
@@ -161,7 +161,7 @@ impl Field {
             "{ENV_PREFIX}{}",
             path.to_ascii_uppercase().replace('.', "__")
         );
-        if !matches!(self, Self::File) && std::env::var_os(&key).is_some() {
+        if !matches!(self, Self::File) && moe_env::is_set(&key) {
             key
         } else {
             path.to_owned()
@@ -204,9 +204,8 @@ impl StartupError {
         }
         .or_else(|| path.split('[').next()?.parse().ok());
         field.map(Field::invalid).unwrap_or_else(|| {
-            Field::File.problem(
-                "unknown field or invalid structure, check config.yml and MOE_NEXT_* overrides",
-            )
+            Field::File
+                .problem("unknown field or invalid structure, check config.yml and MOE_* overrides")
         })
     }
 }

@@ -2,9 +2,11 @@ name: moe
 
 # All center services share an isolated bridge. External Nginx handles ingress, TLS and route policies.
 services:
-  moe-next:
+  moe:
     image: ghcr.io/hitokoto-osc/moe:2.1.2
-    networks: [center]
+    networks:
+      center:
+        aliases: [moe-next]
     ports:
       - "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080"
       - "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081"
@@ -12,11 +14,11 @@ services:
     stop_grace_period: 60s
     depends_on: [victoriametrics]
     environment:
-      MOE_NEXT_SECURITY__ORIGIN: ${ADMIN_ORIGIN:?Configure the HTTPS admin origin}
-      MOE_NEXT_SECURITY__ALLOWED_CIDR: ${NODE_CIDR:?Set the private IPv4 network}
+      MOE_SECURITY__ORIGIN: ${MOE_SECURITY__ORIGIN:-${MOE_NEXT_SECURITY__ORIGIN:-${ADMIN_ORIGIN:?Configure the HTTPS admin origin}}}
+      MOE_SECURITY__ALLOWED_CIDR: ${MOE_SECURITY__ALLOWED_CIDR:-${MOE_NEXT_SECURITY__ALLOWED_CIDR:-${NODE_CIDR:?Set the private IPv4 network}}}
     volumes:
       - moe-data:/data
-      - ./moe-next.yml:/data/config.yml:ro
+      - ./moe.yml:/data/config.yml:ro
       - ./private/moe:/run/identity:ro
       - ./publication:/run/publication:ro
       - ./entrypoint.sh:/etc/moe/entrypoint.sh:ro

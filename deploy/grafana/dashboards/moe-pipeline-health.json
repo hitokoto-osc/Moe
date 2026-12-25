@@ -1,10 +1,10 @@
 {
   "uid": "moe-next-pipeline-health",
-  "title": "Moe Next pipeline health",
+  "title": "Moe pipeline health",
   "description": "Private infrastructure scrapes, independent of Moe application writes. Select an agent or a single-server VictoriaMetrics instance.",
   "tags": [
     "hitokoto",
-    "moe-next"
+    "moe"
   ],
   "schemaVersion": 39,
   "version": 1,
@@ -19,9 +19,9 @@
     {
       "type": "dashboards",
       "tags": [
-        "moe-next"
+        "moe"
       ],
-      "title": "Moe Next",
+      "title": "Moe",
       "asDropdown": true,
       "includeVars": true,
       "keepTime": true

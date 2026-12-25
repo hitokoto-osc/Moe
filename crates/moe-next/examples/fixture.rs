@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Disposable loopback peer and control plane for the offline process suite.
 //! Keys never leave process memory. stdout contains only the public leaf digest.
-use moe_next::{Probe, config, run};
+use moe::{Probe, config, run};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::{
     RootCertStore, ServerConfig, pki_types::PrivatePkcs8KeyDer, server::WebPkiClientVerifier,

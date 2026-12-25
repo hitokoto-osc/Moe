@@ -1,4 +1,4 @@
-name: Moe Next
+name: Moe
 
 on:
   pull_request:

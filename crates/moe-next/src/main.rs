@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use moe_next::{Error, LedgerTask, Probe, config, openapi, operate, public_openapi, run};
+use moe::{Error, LedgerTask, Probe, config, openapi, operate, public_openapi, run};
 use std::{env, process::ExitCode};
 #[derive(strum::EnumString)]
 enum Task {
@@ -65,7 +65,7 @@ async fn main() -> ExitCode {
     match start().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Moe Next: {e}");
+            eprintln!("Moe: {e}");
             ExitCode::FAILURE
         }
     }

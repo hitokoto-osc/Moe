@@ -1,4 +1,4 @@
-name: Release
+name: Moe Release
 
 on:
   push:
@@ -66,22 +66,23 @@ jobs:
       - name: Extract and verify the native release binary
         run: |
           mkdir -p out
-          binary=out/moe-next-${{ matrix.suffix }}
+          binary=out/moe-${{ matrix.suffix }}
           container=$(docker create moe:local)
-          docker cp "$container:/usr/local/bin/moe-next" "$binary"
+          docker cp "$container:/usr/local/bin/moe" "$binary"
           docker rm -v "$container"
+          docker run --rm --entrypoint /usr/local/bin/moe-next moe:local --print-schema | diff -u crates/moe-next/config.schema.json -
           docker run --rm -v "$PWD/crates/moe-next/config.example.yml:/data/config.yml:ro" moe:local --check-config
           docker run --rm moe:local --print-openapi | diff -u crates/moe-next/admin.openapi.json -
           docker run --rm moe:local --print-public-openapi | diff -u crates/moe-next/public.openapi.json -
-          export MOE_NEXT_GATEWAY_KEY="$(openssl rand -hex 32)"
-          docker run -d --name smoke -e MOE_NEXT_GATEWAY_KEY \
+          export MOE_GATEWAY_KEY="$(openssl rand -hex 32)"
+          docker run -d --name smoke -e MOE_GATEWAY_KEY \
             -v "$PWD/crates/moe-next/config.example.yml:/data/config.yml:ro" moe:local
           trap 'docker rm -fv smoke' EXIT
           docker exec smoke curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
           docker exec smoke curl -fsS http://127.0.0.1:8080/status/ | grep -q '/status/assets/'
       - uses: actions/upload-artifact@v7
         with:
-          name: moe-next-${{ matrix.suffix }}
+          name: moe-${{ matrix.suffix }}
           path: out/
           if-no-files-found: error
       - uses: docker/login-action@v4
@@ -121,12 +122,12 @@ jobs:
       - run: pnpm --dir webui run build
       - run: pnpm --dir status-ui install --frozen-lockfile
       - run: pnpm --dir status-ui run build
-      - run: cargo build --release --locked --bin moe-next
-      - run: Copy-Item target/release/moe-next.exe moe-next-windows-x64.exe
+      - run: cargo build --release --locked --bin moe
+      - run: Copy-Item target/release/moe.exe moe-windows-x64.exe
       - uses: actions/upload-artifact@v7
         with:
-          name: moe-next-windows-x64
-          path: moe-next-windows-x64.exe
+          name: moe-windows-x64
+          path: moe-windows-x64.exe
           if-no-files-found: error
 
   publish:
@@ -144,7 +145,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: moe-next-*
+          pattern: moe-*
           path: release
           merge-multiple: true
       - uses: actions/download-artifact@v8
@@ -156,7 +157,7 @@ jobs:
         run: |
           cp crates/moe-next/config.{schema.json,example.yml} release/
           cd release
-          sha256sum moe-next-linux-{x64,arm64} moe-next-windows-x64.exe \
+          sha256sum moe-linux-{x64,arm64} moe-windows-x64.exe \
             config.schema.json config.example.yml > SHA256SUMS
           sha256sum --check SHA256SUMS
       - uses: docker/setup-buildx-action@v4
@@ -173,4 +174,4 @@ jobs:
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Moe Next $GITHUB_REF_NAME" release/*
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Moe $GITHUB_REF_NAME" release/*

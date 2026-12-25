@@ -1,8 +1,9 @@
 [workspace]
-members = ["crates/moe-next", "entity", "migration"]
+members = ["crates/moe-next", "crates/moe-env", "entity", "migration"]
 resolver = "3"
 
 [workspace.dependencies]
+moe-env = { path = "crates/moe-env" }
 sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite","sqlx-postgres","runtime-tokio-rustls","macros"] }
 sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite","sqlx-postgres","runtime-tokio-rustls"] }
 utoipa = { version = "5", features = ["axum_extras"] }

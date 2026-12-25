@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / 'crates/moe-next'
-BINARY = ROOT / 'target/debug' / ('moe-next.exe' if os.name == 'nt' else 'moe-next')
+BINARY = ROOT / 'target/debug' / ('moe.exe' if os.name == 'nt' else 'moe')
 schema = json.loads(subprocess.check_output([BINARY, '--print-schema']))
 if schema != json.loads((CRATE / 'config.schema.json').read_text(encoding='utf-8')):
     raise SystemExit('config.schema.json is stale')
@@ -26,6 +26,8 @@ if (not openapi['openapi'].startswith('3.1.')
         or 'issuer' in schema['properties']):
     raise SystemExit('node certificate issuance contract drift')
 public_openapi = json.loads(subprocess.check_output([BINARY, '--print-public-openapi']))
+assert openapi['info']['title'] == 'Moe Admin API'
+assert public_openapi['info']['title'] == 'Moe Public API'
 if public_openapi != json.loads((CRATE / 'public.openapi.json').read_text(encoding='utf-8')):
     raise SystemExit('public.openapi.json is stale')
 
@@ -129,37 +131,37 @@ with tempfile.TemporaryDirectory() as tmp:
     file = Path(tmp) / 'config.yml'
     sample = (CRATE / 'config.example.yml').read_text(encoding='utf-8')
     file.write_text(sample, encoding='utf-8')
-    env = {k: v for k, v in os.environ.items() if not k.startswith('MOE_NEXT_')}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('MOE_')}
     subprocess.run([BINARY, '--check-config'], cwd=tmp, env=env, check=True)
     for bad in ['0', '65536', 'nope']:
         check = subprocess.run([BINARY, '--check-config'], cwd=tmp,
-                               env=dict(env, MOE_NEXT_PUBLIC__PORT=bad), capture_output=True)
+                               env=dict(env, MOE_PUBLIC__PORT=bad), capture_output=True)
         if not check.returncode:
             raise SystemExit('accepted invalid port')
     for bad in ['sqlite://', 'postgres://', 'mysql://invalid/registry']:
         check = subprocess.run([BINARY, '--check-config'], cwd=tmp,
-                               env=dict(env, MOE_NEXT_DATABASE=bad), capture_output=True)
+                               env=dict(env, MOE_DATABASE=bad), capture_output=True)
         if not check.returncode:
             raise SystemExit('accepted invalid database URL')
     if not subprocess.run([BINARY, '--check-config'], cwd=tmp,
-                          env=dict(env, MOE_NEXT_INTERNAL__HOST='0.0.0.0'),
+                          env=dict(env, MOE_INTERNAL__HOST='0.0.0.0'),
                           capture_output=True).returncode:
         raise SystemExit('accepted non-loopback internal host without opt-in')
     subprocess.run([BINARY, '--check-config'], cwd=tmp,
-                   env=dict(env, MOE_NEXT_INTERNAL__HOST='0.0.0.0',
-                            MOE_NEXT_INTERNAL__ALLOW_NON_LOOPBACK='true'),
+                   env=dict(env, MOE_INTERNAL__HOST='0.0.0.0',
+                            MOE_INTERNAL__ALLOW_NON_LOOPBACK='true'),
                    check=True)
     if not subprocess.run([BINARY, '--check-config'], cwd=tmp,
-                          env=dict(env, MOE_NEXT_INTERNAL__HOST='8.8.8.8',
-                                   MOE_NEXT_INTERNAL__ALLOW_NON_LOOPBACK='true'),
+                          env=dict(env, MOE_INTERNAL__HOST='8.8.8.8',
+                                   MOE_INTERNAL__ALLOW_NON_LOOPBACK='true'),
                           capture_output=True).returncode:
         raise SystemExit('accepted public internal host even with opt-in')
     subprocess.run([BINARY, '--check-config'], cwd=tmp,
-                   env=dict(env, MOE_NEXT_TSDB__HOST='victoriametrics'),
+                   env=dict(env, MOE_TSDB__HOST='victoriametrics'),
                    check=True)
     for bad in ['8.8.8.8', '0.0.0.0', 'http://victoriametrics', 'user@vm', 'vm/path']:
         if not subprocess.run([BINARY, '--check-config'], cwd=tmp,
-                              env=dict(env, MOE_NEXT_TSDB__HOST=bad),
+                              env=dict(env, MOE_TSDB__HOST=bad),
                               capture_output=True).returncode:
             raise SystemExit(f'accepted invalid tsdb host {bad}')
     file.write_text(sample + '\nunknown: true\n', encoding='utf-8')

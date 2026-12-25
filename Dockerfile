@@ -25,7 +25,7 @@ COPY migration/ migration/
 COPY crates/ crates/
 COPY --from=admin /src/webui/dist/client/ webui/dist/client/
 COPY --from=status /src/status-ui/dist/ status-ui/dist/
-RUN cargo build --release --locked --bin moe-next
+RUN cargo build --release --locked --bin moe
 
 FROM debian:trixie-slim
 LABEL org.opencontainers.image.source="https://github.com/hitokoto-osc/Moe"
@@ -34,11 +34,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && groupadd --gid 10001 moe \
     && useradd --no-create-home --home-dir /data --uid 10001 --gid 10001 moe \
     && install -d -o 10001 -g 10001 /data
-COPY --from=build /src/target/release/moe-next /usr/local/bin/moe-next
+COPY --from=build /src/target/release/moe /usr/local/bin/moe
+RUN ln -s /usr/local/bin/moe /usr/local/bin/moe-next
 WORKDIR /data
 USER 10001:10001
 VOLUME ["/data"]
 EXPOSE 8080 8081
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl --fail --silent --show-error http://127.0.0.1:8080/healthz || exit 1
-ENTRYPOINT ["/usr/local/bin/moe-next"]
+ENTRYPOINT ["/usr/local/bin/moe"]

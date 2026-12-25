@@ -1,4 +1,4 @@
-# Moe Next development
+# Moe development
 
 Use the pinned Rust toolchain, edition 2024 and workspace resolver 3. Target `main` with English Conventional Commit titles. Keep repository documentation in English. The original Go service is archived on `legacy/v1`.
 
@@ -9,7 +9,7 @@ Use the pinned Rust toolchain, edition 2024 and workspace resolver 3. Target `ma
 - Static asset handlers return a typed `Asset` implementing `IntoResponse`. Centralize MIME headers in its implementation. Register the shell, asset directory and every embedded file as Cargo build inputs.
 - Known JSON shapes MUST use named Rust structs or enums with serde. `serde_json::Value`, `json!()`, untyped maps and string concatenation are forbidden for these shapes. Every JSON response, including errors and bare arrays, uses the shared `TypedResponse<T>` IntoResponse newtype. Fallible JSON handlers return `Result<TypedResponse<T>, HttpError>`. Centralize redaction and stable codes. Do not return raw Response or header tuples from handlers.
 - Use snafu domain errors with `code()`. Never unwrap or panic on external input, I/O or task failure. Keep timestamps explicit in domain operations. Limit body size, concurrency, deadlines and shutdown drains. No database access from HTTP handlers. Never give the public router a write handle.
-- Add config fields to the typed settings, example and generated schema in the same PR. Run `cargo run --locked -p moe-next -- --print-schema` to regenerate UTF-8 JSON.
+- Add config fields to the typed settings, example and generated schema in the same PR. Run `cargo run --locked -p moe -- --print-schema` to regenerate UTF-8 JSON.
 - Test process behavior on temporary files with Python 3.11+ and the standard library. Use real listeners, disposable identities and a separate test process. Run from the repository root.
 
 ```sh
@@ -33,7 +33,7 @@ Use SeaORM 2 and sea-orm-migration for both supported engines. Keep all runtime 
 1. From the workspace root, use the matching SeaORM CLI 2.x [migration generator](https://www.sea-ql.org/SeaORM/docs/migration/writing-migration/) to scaffold and register the next version. It generates a migration file. Review the schema changes and implement both directions explicitly.
 2. Use Table, ColumnDef, Index and ForeignKey builders. Share entity identifiers and retain historical identifiers when renaming or dropping fields. Never rewrite an applied migration. Add a forward migration for constraint changes, including new enum variants. Keep storage enums as DeriveActiveEnum plus strum. Keep one definition per protocol value. Derive variant iteration or arrays instead of copying the enum into string tables.
 3. Update the typed DeriveEntityModel definitions under `entity/src/`. Check the generated model and enum mapping against both backends. Use the shared Migrator and test upgrades from a populated predecessor.
-4. Use these commands only against a disposable database selected by `MOE_NEXT_DATABASE`. The CLI reads that variable directly. Up applies pending versions. Down reverts **one** version and may drop data. The daemon upgrades automatically and never rolls back on startup.
+4. Use these commands only against a disposable database selected by `MOE_DATABASE`. The CLI reads that variable directly. Up applies pending versions. Down reverts **one** version and may drop data. The daemon upgrades automatically and never rolls back on startup.
 
 ```sh
 sea-orm-cli migrate generate add_example_field

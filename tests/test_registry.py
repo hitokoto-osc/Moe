@@ -109,18 +109,18 @@ class Process(unittest.TestCase):
         tmp.replace(self.dir / f"127.0.0.{peer}.json")
 
     def start(self, **overrides):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
-        env.update(MOE_NEXT_GATEWAY_KEY=self.key, MOE_NEXT_PUBLIC__PORT=str(self.public),
-                   MOE_NEXT_INTERNAL__PORT=str(self.control),
-                   MOE_NEXT_SECURITY__CENTRAL_FINGERPRINT=self.central)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_")}
+        env.update(MOE_GATEWAY_KEY=self.key, MOE_PUBLIC__PORT=str(self.public),
+                   MOE_INTERNAL__PORT=str(self.control),
+                   MOE_SECURITY__CENTRAL_FINGERPRINT=self.central)
         if self.issuer is not None:
-            env["MOE_NEXT_ISSUER_CA_PEM"] = self.issuer
+            env["MOE_ISSUER_CA_PEM"] = self.issuer
         if self.fixture:
-            env["MOE_NEXT_SECURITY__ALLOWED_CIDR"] = "127.0.0.1/32"
+            env["MOE_SECURITY__ALLOWED_CIDR"] = "127.0.0.1/32"
         if self.postgres:
-            env["MOE_NEXT_DATABASE"] = self.database
+            env["MOE_DATABASE"] = self.database
         env.update(overrides)
-        program = "examples/fixture" if self.fixture else "moe-next"
+        program = "examples/fixture" if self.fixture else "moe"
         self.proc = subprocess.Popen([BIN / (program + EXE)], cwd=self.dir, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         for _ in range(200):
@@ -159,7 +159,7 @@ class Process(unittest.TestCase):
 
     def migrate(self, direction, count):
         result = subprocess.run([BIN / ("migration" + EXE), direction], cwd=self.dir,
-                                env=dict(os.environ, MOE_NEXT_DATABASE=self.database),
+                                env=dict(os.environ, MOE_DATABASE=self.database),
                                 capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.decode().strip(), f"Applied migrations: {count}")
@@ -228,7 +228,7 @@ class Logging(Process):
     ready = b"public and internal listeners ready"
 
     def start(self, **overrides):
-        overrides.setdefault("MOE_NEXT_LOGGING__FILE__ENABLED", "false")
+        overrides.setdefault("MOE_LOGGING__FILE__ENABLED", "false")
         super().start(**overrides)
 
     def test_stdout_and_filter(self):
@@ -236,10 +236,10 @@ class Logging(Process):
         self.assertTrue(self.ready in out)
         self.assertFalse(err)
         self.assertFalse((self.dir / "log").exists())
-        self.start(MOE_NEXT_LOGGING__LEVEL="warn")
+        self.start(MOE_LOGGING__LEVEL="warn")
         out, _ = self.stop()
         self.assertFalse(self.ready in out)
-        self.start(MOE_NEXT_LOGGING__FORMAT="json")
+        self.start(MOE_LOGGING__FORMAT="json")
         out, _ = self.stop()
         self.assertTrue(any(json.loads(line)["fields"]["message"].encode() == self.ready
                             for line in out.splitlines()))
@@ -247,10 +247,10 @@ class Logging(Process):
     def test_file_only_creates_directory_before_rotation(self):
         self.stop()
         directory = self.dir / "nested" / "events"
-        self.start(MOE_NEXT_LOGGING__STDOUT="false", MOE_NEXT_LOGGING__FILE__ENABLED="true",
-                   MOE_NEXT_LOGGING__FILE__DIR="nested/events", MOE_NEXT_LOGGING__FILE__MAX_FILES="2")
+        self.start(MOE_LOGGING__STDOUT="false", MOE_LOGGING__FILE__ENABLED="true",
+                   MOE_LOGGING__FILE__DIR="nested/events", MOE_LOGGING__FILE__MAX_FILES="2")
         for _ in range(100):
-            if any(self.ready in file.read_bytes() for file in directory.glob("moe-next.log.*")):
+            if any(self.ready in file.read_bytes() for file in directory.glob("moe.log.*")):
                 break
             time.sleep(.02)
         else:
@@ -264,7 +264,7 @@ class Logging(Process):
         if self.postgres:
             self.skipTest("SQLite path handling")
         self.stop()
-        self.start(MOE_NEXT_DATABASE="sqlite://state/new%20folder/moe.db?mode=rwc")
+        self.start(MOE_DATABASE="sqlite://state/new%20folder/moe.db?mode=rwc")
         self.assertTrue((self.dir / "state" / "new folder" / "moe.db").is_file())
 
 
@@ -536,13 +536,13 @@ class Startup(Certificates, unittest.TestCase):
 
     def check(self, field=None, *, config=None, launch=False, **overrides):
         (self.dir / "config.yml").write_text(config or self.sample, encoding="utf-8")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
-        command = [BIN / ("moe-next" + EXE)]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_")}
+        command = [BIN / ("moe" + EXE)]
         if not launch:
             command.append("--check-config")
         result = subprocess.run(command, cwd=self.dir, env=env | overrides, capture_output=True, timeout=10)
         output = result.stdout + result.stderr + b"".join(
-            path.read_bytes() for path in (self.dir / "log").glob("moe-next.log*"))
+            path.read_bytes() for path in (self.dir / "log").glob("moe.log*"))
         # Never print captured output or the inputs, even when an assertion fails.
         for marker in ("redaction-marker", "-----BEGIN", "PRIVATE KEY", "control.example.invalid",
                        self.issuer.splitlines()[-2], base64.b64encode(self.issuer.encode()).decode()[:40]):
@@ -555,7 +555,37 @@ class Startup(Certificates, unittest.TestCase):
             self.assertEqual(result.returncode, 0)
         else:
             self.assertNotEqual(result.returncode, 0)
-            self.assertTrue(f"invalid config: {field} (".encode() in result.stderr, field)
+            self.assertTrue(f"Moe: invalid config: {field} (".encode() in result.stderr, field)
+
+    def test_legacy_overrides_and_canonical_diagnostics(self):
+        current = dict(MOE_GATEWAY_KEY=secrets.token_hex(32), MOE_SECURITY__ORIGIN=ORIGIN,
+                       MOE_DATABASE="sqlite://moe.db", MOE_PUBLIC__PORT="8088",
+                       MOE_LOGGING__LEVEL="warn", MOE_LOGGING__FILE__ENABLED="false",
+                       MOE_PROBE_CA_PEM=base64.b64encode(self.chain.encode()).decode(),
+                       MOE_PROBE_PEM=self.issuer.replace("\n", r"\n"), MOE_ISSUER_CA_PEM=self.issuer)
+        legacy = {key.replace("MOE_", "MOE_NEXT_", 1): f" '{value}' " for key, value in current.items()}
+        self.check(**legacy)
+        self.check(**legacy, **dict.fromkeys(current, ' "" '))
+        self.check(**current, **dict.fromkeys(legacy, "'redaction-marker"))
+        self.check("MOE_GATEWAY_KEY", **legacy, MOE_GATEWAY_KEY="redaction-marker")
+        self.check("MOE_DATABASE", **legacy, MOE_DATABASE="redaction-marker")
+        self.check("MOE_LOGGING__LEVEL", MOE_NEXT_LOGGING__LEVEL="redaction-marker")
+        self.check("MOE_PROBE_CA_PEM", MOE_NEXT_PROBE_CA_PEM="redaction-marker")
+        self.check("MOE_SECURITY__ORIGIN", MOE_NEXT_SECURITY__ORIGIN="redaction-marker")
+        self.check(MOE_PUBLIC_PORT="8080", MOE_CONTROL_PORT="8081", MOE_WRITE_URL=ORIGIN)
+
+    def test_migration_url_fallback(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_")}
+        for primary, fallback, expected in [
+            ("'sqlite://current.db'", "'redaction-marker", "current.db"),
+            ("", '"sqlite://legacy.db"', "legacy.db"),
+        ]:
+            result = subprocess.run([BIN / ("migration" + EXE), "up"], cwd=self.dir, timeout=20,
+                                    env=dict(env, MOE_DATABASE=primary, MOE_NEXT_DATABASE=fallback),
+                                    capture_output=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertTrue((self.dir / expected).is_file())
+            self.assertFalse(b"redaction-marker" in result.stdout + result.stderr)
 
     def test_file_and_override_diagnostics(self):
         for old, field in [(ORIGIN, "security.origin"), ("8081", "internal.port"),
@@ -567,81 +597,81 @@ class Startup(Certificates, unittest.TestCase):
         self.check("config.yml", config=self.sample + "\nredaction-marker: true\n")
         for name in ("DATABASE", "PUBLIC__PORT", "SECURITY__ORIGIN", "TSDB__HOST",
                      "SECURITY__CENTRAL_FINGERPRINT", "INTERNAL__ALLOW_NON_LOOPBACK"):
-            field = "MOE_NEXT_" + name
+            field = "MOE_" + name
             self.check(field, **{field: "https://redaction-marker.invalid/path"})
-        self.check("MOE_NEXT_INTERNAL__HOST", MOE_NEXT_INTERNAL__HOST="0.0.0.0")
-        self.check(MOE_NEXT_INTERNAL__HOST="0.0.0.0", MOE_NEXT_INTERNAL__ALLOW_NON_LOOPBACK="true")
+        self.check("MOE_INTERNAL__HOST", MOE_INTERNAL__HOST="0.0.0.0")
+        self.check(MOE_INTERNAL__HOST="0.0.0.0", MOE_INTERNAL__ALLOW_NON_LOOPBACK="true")
 
     def test_logging_diagnostics_and_side_effects(self):
         self.check("logging.level", config=self.sample.replace("level: info", "level: redaction-marker"))
         for field in ("LEVEL", "FORMAT", "STDOUT", "FILE__ENABLED", "FILE__MAX_FILES"):
-            key = "MOE_NEXT_LOGGING__" + field
+            key = "MOE_LOGGING__" + field
             self.check(key, **{key: "redaction-marker"})
-        self.check("MOE_NEXT_LOGGING__FILE__MAX_FILES", MOE_NEXT_LOGGING__FILE__MAX_FILES="0")
-        self.check("MOE_NEXT_LOGGING__FILE__DIR", MOE_NEXT_LOGGING__FILE__DIR="")
-        self.check(MOE_NEXT_LOGGING__FILE__DIR="missing/log", MOE_NEXT_DATABASE="sqlite://missing/db")
+        self.check("MOE_LOGGING__FILE__MAX_FILES", MOE_LOGGING__FILE__MAX_FILES="0")
+        self.check("MOE_LOGGING__FILE__DIR", MOE_LOGGING__FILE__DIR="")
+        self.check(MOE_LOGGING__FILE__DIR="missing/log", MOE_DATABASE="sqlite://missing/db")
         self.assertFalse((self.dir / "missing").exists())
         (self.dir / "redaction-marker").touch()
-        self.check("MOE_NEXT_LOGGING__FILE__DIR", launch=True,
-                   MOE_NEXT_LOGGING__FILE__DIR="redaction-marker/log")
-        self.check("MOE_NEXT_DATABASE", launch=True, MOE_NEXT_DATABASE="sqlite://redaction-marker/db",
-                   MOE_NEXT_GATEWAY_KEY=secrets.token_hex(32), MOE_NEXT_PUBLIC__PORT=str(port()),
-                   MOE_NEXT_INTERNAL__PORT=str(port()))
+        self.check("MOE_LOGGING__FILE__DIR", launch=True,
+                   MOE_LOGGING__FILE__DIR="redaction-marker/log")
+        self.check("MOE_DATABASE", launch=True, MOE_DATABASE="sqlite://redaction-marker/db",
+                   MOE_GATEWAY_KEY=secrets.token_hex(32), MOE_PUBLIC__PORT=str(port()),
+                   MOE_INTERNAL__PORT=str(port()))
 
     def test_startup_credentials(self):
-        self.check("MOE_NEXT_GATEWAY_KEY", launch=True)
-        self.check("MOE_NEXT_GATEWAY_KEY", launch=True, MOE_NEXT_GATEWAY_KEY=secrets.token_hex(31))
-        self.check("MOE_NEXT_GATEWAY_KEY", MOE_NEXT_GATEWAY_KEY="AA" + secrets.token_hex(31))
-        self.check("MOE_NEXT_PROBE_PEM", launch=True, MOE_NEXT_SECURITY__PROBE_CA="ca.pem")
-        self.check("security.probe_ca", launch=True, MOE_NEXT_PROBE_PEM=self.issuer)
-        self.check("MOE_NEXT_SECURITY__PROBE_CA", launch=True, MOE_NEXT_PROBE_PEM=self.issuer,
-                   MOE_NEXT_SECURITY__PROBE_CA="redaction-marker.pem")
-        self.check(MOE_NEXT_SECURITY__PROBE_CA="ca.pem")  # offline template, no credentials
+        self.check("MOE_GATEWAY_KEY", launch=True)
+        self.check("MOE_GATEWAY_KEY", launch=True, MOE_GATEWAY_KEY=secrets.token_hex(31))
+        self.check("MOE_GATEWAY_KEY", MOE_GATEWAY_KEY="AA" + secrets.token_hex(31))
+        self.check("MOE_PROBE_PEM", launch=True, MOE_SECURITY__PROBE_CA="ca.pem")
+        self.check("security.probe_ca", launch=True, MOE_PROBE_PEM=self.issuer)
+        self.check("MOE_SECURITY__PROBE_CA", launch=True, MOE_PROBE_PEM=self.issuer,
+                   MOE_SECURITY__PROBE_CA="redaction-marker.pem")
+        self.check(MOE_SECURITY__PROBE_CA="ca.pem")  # offline template, no credentials
         (self.dir / "ca.pem").write_text("redaction-marker", encoding="ascii")
-        self.check("MOE_NEXT_SECURITY__PROBE_CA", MOE_NEXT_PROBE_PEM=self.issuer,
-                   MOE_NEXT_SECURITY__PROBE_CA="ca.pem")
+        self.check("MOE_SECURITY__PROBE_CA", MOE_PROBE_PEM=self.issuer,
+                   MOE_SECURITY__PROBE_CA="ca.pem")
 
     def test_pem_transports(self):
         for bundle in (self.issuer, self.issuer.replace("\n", r"\n"), self.issuer.replace("\n", r"\r\n"),
                        base64.b64encode(self.issuer.encode()).decode()):
-            self.check(MOE_NEXT_PROBE_PEM=bundle, MOE_NEXT_SECURITY__PROBE_CA="ca.pem",
-                       MOE_NEXT_ISSUER_CA_PEM=bundle)
+            self.check(MOE_PROBE_PEM=bundle, MOE_SECURITY__PROBE_CA="ca.pem",
+                       MOE_ISSUER_CA_PEM=bundle)
 
     def test_inline_ca_precedes_missing_file(self):
         sample = self.sample.replace("# probe_ca: /run/identity/ca.pem",
                                      "probe_ca: /run/identity/snapshot-ca.pem")
-        self.check("security.probe_ca", config=sample, MOE_NEXT_PROBE_PEM=self.issuer)
+        self.check("security.probe_ca", config=sample, MOE_PROBE_PEM=self.issuer)
         for ca in (self.chain, self.chain.replace("\n", r"\n"), self.chain.replace("\n", r"\r\n"),
                    base64.b64encode(self.chain.encode()).decode()):
-            self.check(config=sample, MOE_NEXT_PROBE_CA_PEM=ca, MOE_NEXT_PROBE_PEM=self.issuer)
+            self.check(config=sample, MOE_PROBE_CA_PEM=ca, MOE_PROBE_PEM=self.issuer)
         # Normal startup must reach the gateway check without opening the missing file.
-        self.check("MOE_NEXT_GATEWAY_KEY", config=sample, launch=True,
-                   MOE_NEXT_PROBE_CA_PEM=self.chain, MOE_NEXT_PROBE_PEM=self.issuer)
-        self.check("MOE_NEXT_PROBE_PEM", launch=True, MOE_NEXT_PROBE_CA_PEM=self.chain)
-        self.check(MOE_NEXT_PROBE_CA_PEM=self.chain)
+        self.check("MOE_GATEWAY_KEY", config=sample, launch=True,
+                   MOE_PROBE_CA_PEM=self.chain, MOE_PROBE_PEM=self.issuer)
+        self.check("MOE_PROBE_PEM", launch=True, MOE_PROBE_CA_PEM=self.chain)
+        self.check(MOE_PROBE_CA_PEM=self.chain)
         for empty in ("", "  ", '""'):
-            self.check(MOE_NEXT_PROBE_CA_PEM=empty, MOE_NEXT_SECURITY__PROBE_CA="ca.pem",
-                       MOE_NEXT_PROBE_PEM=self.issuer)
+            self.check(MOE_PROBE_CA_PEM=empty, MOE_SECURITY__PROBE_CA="ca.pem",
+                       MOE_PROBE_PEM=self.issuer)
 
     def test_invalid_inline_ca_never_falls_back_to_file(self):
         for bad in ("redaction-marker!", r"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----",
                     base64.b64encode(b"redaction-marker").decode(), self.issuer):
-            self.check("MOE_NEXT_PROBE_CA_PEM", MOE_NEXT_PROBE_CA_PEM=bad)
-            self.check("MOE_NEXT_PROBE_CA_PEM", launch=True, MOE_NEXT_PROBE_CA_PEM=bad,
-                       MOE_NEXT_SECURITY__PROBE_CA="ca.pem", MOE_NEXT_PROBE_PEM=self.issuer)
+            self.check("MOE_PROBE_CA_PEM", MOE_PROBE_CA_PEM=bad)
+            self.check("MOE_PROBE_CA_PEM", launch=True, MOE_PROBE_CA_PEM=bad,
+                       MOE_SECURITY__PROBE_CA="ca.pem", MOE_PROBE_PEM=self.issuer)
 
     def test_env_quoting(self):
-        values = dict(MOE_NEXT_PROBE_CA_PEM=base64.b64encode(self.chain.encode()).decode(),
-                      MOE_NEXT_GATEWAY_KEY=secrets.token_hex(32), MOE_NEXT_ISSUER_CA_PEM=self.issuer,
-                      MOE_NEXT_PROBE_PEM=self.issuer.replace("\n", r"\n"), MOE_NEXT_SECURITY__ORIGIN=ORIGIN,
-                      MOE_NEXT_DATABASE="sqlite://moe.db", MOE_NEXT_PUBLIC__PORT="8080")
+        values = dict(MOE_PROBE_CA_PEM=base64.b64encode(self.chain.encode()).decode(),
+                      MOE_GATEWAY_KEY=secrets.token_hex(32), MOE_ISSUER_CA_PEM=self.issuer,
+                      MOE_PROBE_PEM=self.issuer.replace("\n", r"\n"), MOE_SECURITY__ORIGIN=ORIGIN,
+                      MOE_DATABASE="sqlite://moe.db", MOE_PUBLIC__PORT="8080")
         for quote in ('"', "'"):
             self.check(**{k: f"  {quote}{v}{quote}  " for k, v in values.items()})
         for name, value in values.items():
             self.check(name, **(values | {name: '"' + value}))
             self.check(name, **(values | {name: value + "'"}))
-        self.check("MOE_NEXT_GATEWAY_KEY", MOE_NEXT_GATEWAY_KEY='"redaction-marker"')
-        self.check("MOE_NEXT_SECURITY__ORIGIN", MOE_NEXT_SECURITY__ORIGIN=f"""'"{ORIGIN}"'""")
+        self.check("MOE_GATEWAY_KEY", MOE_GATEWAY_KEY='"redaction-marker"')
+        self.check("MOE_SECURITY__ORIGIN", MOE_SECURITY__ORIGIN=f"""'"{ORIGIN}"'""")
 
     def test_bad_pem_fails_closed(self):
         wrong_key = ec.generate_private_key(ec.SECP256R1()).private_bytes(
@@ -649,9 +679,9 @@ class Startup(Certificates, unittest.TestCase):
         for bundle in ("redaction-marker!", r"-----BEGIN CERTIFICATE-----\nredaction-marker\n",
                        base64.b64encode(b"\xff").decode(), base64.b64encode(self.chain.encode()).decode(),
                        self.chain + wrong_key.decode()):
-            self.check("MOE_NEXT_ISSUER_CA_PEM", launch=True, MOE_NEXT_ISSUER_CA_PEM=bundle)
-            self.check("MOE_NEXT_PROBE_PEM", launch=True, MOE_NEXT_PROBE_PEM=bundle,
-                       MOE_NEXT_SECURITY__PROBE_CA="ca.pem")
+            self.check("MOE_ISSUER_CA_PEM", launch=True, MOE_ISSUER_CA_PEM=bundle)
+            self.check("MOE_PROBE_PEM", launch=True, MOE_PROBE_PEM=bundle,
+                       MOE_SECURITY__PROBE_CA="ca.pem")
 
 
 class Issuance(Certificates, Process):
@@ -735,9 +765,9 @@ class Issuance(Certificates, Process):
 
     def test_issuer_startup_rejects_invalid_pem(self):
         for bundle in ("", self.chain, "malformed"):
-            env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
-            env["MOE_NEXT_ISSUER_CA_PEM"] = bundle
-            check = subprocess.run([BIN / ("moe-next" + EXE), "--check-config"], cwd=self.dir,
+            env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_")}
+            env["MOE_ISSUER_CA_PEM"] = bundle
+            check = subprocess.run([BIN / ("moe" + EXE), "--check-config"], cwd=self.dir,
                                    env=env, capture_output=True, timeout=15)
             self.assertNotEqual(check.returncode, 0)
             self.assertFalse(b"PRIVATE KEY" in check.stderr + check.stdout)
@@ -998,8 +1028,8 @@ class Ledger(Process):
         super().start()
 
     def cli(self, command, data=None, fail=False):
-        result = subprocess.run([BIN / ("moe-next" + EXE), "--"+command], cwd=self.dir,
-                                env=dict(os.environ, MOE_NEXT_DATABASE=self.database),
+        result = subprocess.run([BIN / ("moe" + EXE), "--"+command], cwd=self.dir,
+                                env=dict(os.environ, MOE_DATABASE=self.database),
                                 input=json.dumps(data).encode(), capture_output=True, timeout=30)
         if fail:
             self.assertNotEqual(result.returncode, 0)

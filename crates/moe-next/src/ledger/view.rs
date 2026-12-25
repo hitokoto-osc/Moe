@@ -8,7 +8,7 @@ use crate::{
 };
 use arc_swap::ArcSwapOption;
 use chrono::{DateTime, Datelike, Months, TimeZone};
-use chrono_tz::Asia::Taipei;
+use chrono_tz::Asia::Shanghai;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use utoipa::{IntoParams, ToSchema};
@@ -39,7 +39,7 @@ pub struct Query {
     from: Option<i64>,
     /// Exclusive end Unix timestamp in whole UTC hours (at most 12 calendar months)
     to: Option<i64>,
-    /// Aggregation bucket grain (hour, day, or month in Asia/Taipei; at most 744 points)
+    /// Aggregation bucket grain (hour, day, or month in Asia/Shanghai; at most 744 points)
     #[serde(default)]
     grain: Grain,
 }
@@ -110,7 +110,7 @@ impl Query {
             if windows.len() == 744 {
                 return Err(Error::Invalid);
             }
-            let day = Taipei
+            let day = Shanghai
                 .timestamp_opt(t, 0)
                 .single()
                 .ok_or(Error::Invalid)?
@@ -125,7 +125,7 @@ impl Query {
                             .and_then(|x| x.checked_add_months(Months::new(1)))
                     };
                     date.and_then(|d| d.and_hms_opt(0, 0, 0))
-                        .and_then(|v| Taipei.from_local_datetime(&v).single())
+                        .and_then(|v| Shanghai.from_local_datetime(&v).single())
                         .ok_or(Error::Invalid)?
                         .timestamp()
                 }

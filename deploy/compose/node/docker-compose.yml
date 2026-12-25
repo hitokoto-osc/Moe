@@ -59,7 +59,7 @@ services:
 
   otel-collector:
     profiles: [tracing]
-    image: otel/opentelemetry-collector-contrib:0.136.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     network_mode: "service:hitokoto-api"
     restart: unless-stopped
     environment:

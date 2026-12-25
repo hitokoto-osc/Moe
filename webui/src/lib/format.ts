@@ -93,6 +93,7 @@ export function formatAbsoluteTime(
 ): string {
     if (!unixSeconds) return "暂无记录";
     return new Date(unixSeconds * 1000).toLocaleString("zh-CN", {
+        timeZone: "Asia/Shanghai",
         hour12: false,
     });
 }
@@ -112,6 +113,7 @@ export function formatRelativeTime(
 export function formatClockTime(timestampMs: number): string {
     if (!timestampMs) return "—";
     return new Date(timestampMs).toLocaleTimeString("zh-CN", {
+        timeZone: "Asia/Shanghai",
         hour12: false,
     });
 }

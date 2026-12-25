@@ -41,6 +41,8 @@ import {
     formatInteger,
     formatMemoryMb,
     formatRelativeTime,
+    formatShanghaiClockShort,
+    formatShanghaiWindow,
     HITOKOTO_CATEGORY_LABELS,
 } from "@/lib/format";
 
@@ -93,11 +95,10 @@ export function LiveMetricsSection({
                 <CardContent className="flex flex-col items-center justify-center gap-2 py-12 text-center">
                     <Radio className="size-8 text-muted-foreground/50" />
                     <p className="text-sm font-medium text-foreground">
-                        实时集群快照暂未就绪
+                        暂无实时数据
                     </p>
                     <p className="max-w-md text-xs text-muted-foreground">
-                        公开接口 /v1/statistic
-                        当前尚未发布有效聚合轮次，稍后将自动重试。
+                        节点完成上报后，将在此展示实时请求与在线状态。
                     </p>
                 </CardContent>
             </Card>
@@ -119,32 +120,56 @@ export function LiveMetricsSection({
     );
     const categories = v1Data.status.hitokoto.category ?? [];
 
-    const fiveMinData = allReq.five_minutes_map.map((count, idx) => ({
-        slot: `${5 - idx}分前`,
-        requests: count,
-    }));
+    // hitokoto-api returns rolling buckets newest-first (index 0 = most recent window).
+    // Build chronological (oldest -> newest) series without mutating cached query arrays.
+    const anchorMs = v1Data.last_updated;
+    const hasAnchor = Number.isFinite(anchorMs) && anchorMs > 0;
 
-    const dayMapData = allReq.day_map.map((count, idx) => ({
-        hour: `${String(idx).padStart(2, "0")}:00`,
-        requests: count,
-    }));
+    const fiveMinLen = allReq.five_minutes_map.length;
+    const fiveMinData = Array.from({ length: fiveMinLen }, (_, pos) => {
+        const age = fiveMinLen - 1 - pos;
+        const startMs = anchorMs - (age + 1) * 60_000;
+        const endMs = anchorMs - age * 60_000;
+        return {
+            slot: hasAnchor
+                ? formatShanghaiWindow(startMs, endMs)
+                : age === 0
+                  ? "近 1 分钟"
+                  : `${age + 1}–${age} 分钟前`,
+            requests: allReq.five_minutes_map[age],
+        };
+    });
+
+    const dayMapLen = allReq.day_map.length;
+    const dayMapData = Array.from({ length: dayMapLen }, (_, pos) => {
+        const age = dayMapLen - 1 - pos;
+        const startMs = anchorMs - (age + 1) * 3_600_000;
+        const endMs = anchorMs - age * 3_600_000;
+        return {
+            hour: hasAnchor
+                ? formatShanghaiClockShort(endMs)
+                : age === 0
+                  ? "近1h"
+                  : `-${age + 1}h`,
+            rangeLabel: hasAnchor
+                ? formatShanghaiWindow(startMs, endMs)
+                : age === 0
+                  ? "近 1 小时"
+                  : `${age + 1}–${age} 小时前`,
+            requests: allReq.day_map[age],
+        };
+    });
 
     return (
-        <section className="space-y-5" aria-label="实时集群状态">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                    <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-foreground">
-                        <Activity className="size-4 text-primary" />
-                        实时集群状态
-                    </h2>
-                    <p className="text-xs text-muted-foreground">
-                        来自公开节点 6
-                        秒快照汇合（/v1/statistic），节点掉线时实时汇总值可能回落
-                    </p>
-                </div>
-                <Badge variant="outline" className="font-mono text-[11px]">
-                    GET /v1/statistic
-                </Badge>
+        <section className="space-y-5" aria-label="实时状态">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-foreground">
+                    <Activity className="size-4 text-primary" />
+                    实时状态
+                </h2>
+                <span className="text-xs text-muted-foreground">
+                    每 6 秒同步
+                </span>
             </div>
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -157,10 +182,10 @@ export function LiveMetricsSection({
                         <CardHeader className="px-4 pb-0">
                             <CardDescription className="flex items-center gap-1.5 text-xs">
                                 <Zap className="size-3.5 text-primary" />近 1
-                                分钟请求
+                                分钟
                             </CardDescription>
-                            <CardAction className="text-[11px] font-mono text-muted-foreground">
-                                5m 脉冲
+                            <CardAction className="text-[11px] text-muted-foreground">
+                                近 5 分钟
                             </CardAction>
                         </CardHeader>
                         <CardContent className="flex items-end justify-between gap-2 px-4">
@@ -192,7 +217,7 @@ export function LiveMetricsSection({
                     <Card className="h-full gap-2 py-4">
                         <CardHeader className="px-4 pb-0">
                             <CardDescription className="text-xs">
-                                近 1 小时请求
+                                近 1 小时
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="px-4">
@@ -200,8 +225,7 @@ export function LiveMetricsSection({
                                 {formatInteger(allReq.past_hour)}
                             </div>
                             <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                                实时窗口累计（{formatCompact(allReq.past_hour)}
-                                ）
+                                约 {formatCompact(allReq.past_hour)} 次
                             </p>
                         </CardContent>
                     </Card>
@@ -215,7 +239,7 @@ export function LiveMetricsSection({
                     <Card className="h-full gap-2 py-4">
                         <CardHeader className="px-4 pb-0">
                             <CardDescription className="text-xs">
-                                近 24 小时请求
+                                近 24 小时
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="px-4">
@@ -223,7 +247,7 @@ export function LiveMetricsSection({
                                 {formatInteger(allReq.past_day)}
                             </div>
                             <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                                实时活跃总计 {formatCompact(allReq.total)}
+                                在线节点累计 {formatCompact(allReq.total)}
                             </p>
                         </CardContent>
                     </Card>
@@ -238,7 +262,7 @@ export function LiveMetricsSection({
                         <CardHeader className="px-4 pb-0">
                             <CardDescription className="flex items-center gap-1.5 text-xs">
                                 <Cpu className="size-3.5 text-primary" />
-                                集群聚合负载与内存
+                                负载与内存
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="px-4">
@@ -249,7 +273,7 @@ export function LiveMetricsSection({
                                     .join(" / ")}
                             </div>
                             <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                                聚合内存 {formatMemoryMb(v1Data.status.memory)}
+                                内存占用 {formatMemoryMb(v1Data.status.memory)}
                             </p>
                         </CardContent>
                     </Card>
@@ -261,7 +285,7 @@ export function LiveMetricsSection({
                     <CardHeader className="px-5">
                         <CardTitle className="flex items-center gap-2 text-base">
                             <Server className="size-4 text-primary" />
-                            公开节点健康清单
+                            在线节点
                         </CardTitle>
                         <CardAction className="flex items-center gap-1.5">
                             <Badge
@@ -285,7 +309,7 @@ export function LiveMetricsSection({
                             <Alert variant="destructive">
                                 <AlertTriangle className="size-4" />
                                 <AlertTitle>
-                                    {downServers.length} 个公开节点快照异常
+                                    {downServers.length} 个节点暂不可达
                                 </AlertTitle>
                                 <AlertDescription>
                                     <ul className="mt-1.5 space-y-1.5 text-xs">
@@ -300,7 +324,7 @@ export function LiveMetricsSection({
                                                 <Tooltip>
                                                     <TooltipTrigger asChild>
                                                         <span className="cursor-default font-mono tabular-nums">
-                                                            故障始于{" "}
+                                                            异常始于{" "}
                                                             {formatRelativeTime(
                                                                 d.start_timestamp,
                                                                 "ms",
@@ -397,8 +421,7 @@ export function LiveMetricsSection({
                             </div>
                         ) : (
                             <div className="rounded-xl border border-dashed px-4 py-8 text-center text-xs text-muted-foreground">
-                                当前无在线公开节点（遗留 children 字段为
-                                null）。
+                                暂无在线节点
                             </div>
                         )}
 
@@ -406,7 +429,7 @@ export function LiveMetricsSection({
 
                         <div className="space-y-2">
                             <div className="flex items-center justify-between text-xs text-muted-foreground">
-                                <span>24 小时实时请求分布（day_map）</span>
+                                <span>24 小时请求分布</span>
                                 <span className="font-mono tabular-nums">
                                     峰值{" "}
                                     {formatInteger(
@@ -435,7 +458,7 @@ export function LiveMetricsSection({
                                         dataKey="hour"
                                         tickLine={false}
                                         axisLine={false}
-                                        interval={3}
+                                        minTickGap={28}
                                         tick={{ fontSize: 11 }}
                                     />
                                     <YAxis
@@ -448,7 +471,21 @@ export function LiveMetricsSection({
                                     />
                                     <ChartTooltip
                                         content={
-                                            <ChartTooltipContent indicator="dot" />
+                                            <ChartTooltipContent
+                                                indicator="dot"
+                                                labelFormatter={(_, items) => {
+                                                    const payload = items?.[0]
+                                                        ?.payload as
+                                                        | {
+                                                              rangeLabel?: string;
+                                                          }
+                                                        | undefined;
+                                                    return (
+                                                        payload?.rangeLabel ??
+                                                        ""
+                                                    );
+                                                }}
+                                            />
                                         }
                                     />
                                     <Bar
@@ -468,14 +505,14 @@ export function LiveMetricsSection({
                         <CardHeader className="px-5">
                             <CardTitle className="flex items-center gap-2 text-base">
                                 <Globe className="size-4 text-primary" />
-                                公开域名实时分布
+                                站点分布
                             </CardTitle>
                             <CardAction>
                                 <Badge
                                     variant="secondary"
                                     className="font-mono text-[11px]"
                                 >
-                                    {hostsEntries.length} 域
+                                    近 24 小时
                                 </Badge>
                             </CardAction>
                         </CardHeader>
@@ -530,7 +567,7 @@ export function LiveMetricsSection({
                                 })
                             ) : (
                                 <div className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
-                                    暂无公开域名流量数据（hosts 为 null）。
+                                    暂无站点数据
                                 </div>
                             )}
                         </CardContent>
@@ -540,7 +577,7 @@ export function LiveMetricsSection({
                         <CardHeader className="px-5">
                             <CardTitle className="flex items-center gap-2 text-base">
                                 <BookOpen className="size-4 text-primary" />
-                                一言句库状态
+                                句库
                             </CardTitle>
                             <CardAction>
                                 <Badge
@@ -589,7 +626,7 @@ export function LiveMetricsSection({
                                 </div>
                             ) : (
                                 <p className="text-xs text-muted-foreground">
-                                    分类列表暂不可用（category 为 null）。
+                                    暂无分类
                                 </p>
                             )}
                         </CardContent>

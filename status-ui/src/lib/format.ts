@@ -1,14 +1,14 @@
 import type { GapReason, Grain, RangePreset, Scope } from "@/lib/api";
 
 export const SCOPE_LABELS: Record<Scope, string> = {
-    all: "全部站点（汇总）",
+    all: "全部站点",
     "v1.hitokoto.cn": "v1.hitokoto.cn",
     "international.v1.hitokoto.cn": "international.v1.hitokoto.cn",
     "api.hitokoto.cn": "api.hitokoto.cn",
     "sslapi.hitokoto.cn": "sslapi.hitokoto.cn",
     "api.a632079.me": "api.a632079.me",
     "legacy.api.a632079.me": "legacy.api.a632079.me",
-    other: "其他未归类域（other）",
+    other: "其他站点",
 };
 
 export const GRAIN_LABELS: Record<Grain, string> = {
@@ -32,7 +32,7 @@ export const PRESETS_BY_GRAIN: Record<Grain, readonly RangePreset[]> = {
 };
 
 export const GAP_REASON_LABELS: Record<GapReason, string> = {
-    missing_evidence: "缺失证据",
+    missing_evidence: "数据缺失",
     incomplete_coverage: "覆盖不足",
 };
 
@@ -92,7 +92,7 @@ export function formatAbsoluteTime(
     if (!timestamp) return "暂无记录";
     const ms = unit === "ms" ? timestamp : timestamp * 1000;
     return new Date(ms).toLocaleString("zh-CN", {
-        timeZone: "Asia/Taipei",
+        timeZone: "Asia/Shanghai",
         hour12: false,
     });
 }
@@ -116,29 +116,60 @@ export function formatRelativeTime(
 export function formatClockTime(timestampMs: number): string {
     if (!timestampMs) return "—";
     return new Date(timestampMs).toLocaleTimeString("zh-CN", {
-        timeZone: "Asia/Taipei",
+        timeZone: "Asia/Shanghai",
         hour12: false,
     });
+}
+
+const shanghaiClockShortFormatter = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+});
+
+const shanghaiDateTimeShortFormatter = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+});
+
+export function formatShanghaiClockShort(timestampMs: number): string {
+    return shanghaiClockShortFormatter.format(new Date(timestampMs));
+}
+
+export function formatShanghaiWindow(startMs: number, endMs: number): string {
+    const startFull = shanghaiDateTimeShortFormatter.format(new Date(startMs));
+    const endFull = shanghaiDateTimeShortFormatter.format(new Date(endMs));
+    const [startDate] = startFull.split(" ");
+    const [endDate, endClock] = endFull.split(" ");
+    if (startDate === endDate && endClock) {
+        return `${startFull} – ${endClock}`;
+    }
+    return `${startFull} – ${endFull}`;
 }
 
 export function formatBucketTick(fromSec: number, grain: Grain): string {
     const date = new Date(fromSec * 1000);
     if (grain === "month") {
         return new Intl.DateTimeFormat("zh-CN", {
-            timeZone: "Asia/Taipei",
+            timeZone: "Asia/Shanghai",
             year: "numeric",
             month: "2-digit",
         }).format(date);
     }
     if (grain === "day") {
         return new Intl.DateTimeFormat("zh-CN", {
-            timeZone: "Asia/Taipei",
+            timeZone: "Asia/Shanghai",
             month: "2-digit",
             day: "2-digit",
         }).format(date);
     }
     return new Intl.DateTimeFormat("zh-CN", {
-        timeZone: "Asia/Taipei",
+        timeZone: "Asia/Shanghai",
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",

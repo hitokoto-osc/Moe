@@ -81,9 +81,9 @@ export class PublicApiError extends Error {
 }
 
 const HTTP_ERRORS: Record<number, string> = {
-    400: "查询参数超出统计窗口或粒度限制。",
+    400: "查询范围暂不支持，请调整时间区间。",
     429: "当前查询人数较多，请稍后再试。",
-    503: "已确认的账本统计尚未发布，当前仅展示实时集群数据。",
+    503: "暂无历史统计，请稍后再试。",
 };
 
 client.setConfig({
@@ -93,7 +93,7 @@ client.setConfig({
 
 client.interceptors.error.use((error, response) => {
     if (error instanceof z.ZodError) {
-        return new PublicApiError("服务端响应格式与公开协议契约不匹配。", 500);
+        return new PublicApiError("状态数据格式异常，请稍后重试。", 500);
     }
     if (response && !response.ok) {
         const parsed = zFailure.safeParse(error);

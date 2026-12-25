@@ -68,7 +68,7 @@ import {
 
 const trendChartConfig = {
     delta: {
-        label: "确认请求增量",
+        label: "请求增量",
         color: "var(--chart-1)",
     },
 } satisfies ChartConfig;
@@ -110,21 +110,21 @@ function TrendTooltip({
                     </span>
                 ) : (
                     <span className="font-medium text-[var(--status-outage-fg)]">
-                        存在采样缺口（未计零）
+                        区间数据缺失
                     </span>
                 )}
             </div>
             <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">采样覆盖率</span>
+                <span className="text-muted-foreground">覆盖率</span>
                 <span className="font-mono tabular-nums text-foreground">
                     {datum.coveragePct.toFixed(1)}% ({datum.observedS}s /{" "}
                     {datum.expectedS}s)
                 </span>
             </div>
             <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">账本状态</span>
+                <span className="text-muted-foreground">状态</span>
                 <span className="text-foreground">
-                    {datum.sealed ? "已结账（不可变）" : "开放窗口（可重算）"}
+                    {datum.sealed ? "已归档" : "统计中"}
                 </span>
             </div>
         </div>
@@ -209,34 +209,26 @@ export function LedgerTrendSection({
     }, [data, grain]);
 
     return (
-        <section className="space-y-5" aria-label="历史趋势与永久总量">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                    <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-foreground">
-                        <TrendingUp className="size-4 text-primary" />
-                        历史趋势与永久 Total
-                    </h2>
-                    <p className="text-xs text-muted-foreground">
-                        基于独立备份确认的不可变账本（/v2/statistic），按
-                        Asia/Taipei (UTC+8) 聚合，缺口区间永不伪造为零
-                    </p>
-                </div>
-                <Badge variant="outline" className="font-mono text-[11px]">
-                    GET /v2/statistic
-                </Badge>
+        <section className="space-y-5" aria-label="历史统计">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight text-foreground">
+                    <TrendingUp className="size-4 text-primary" />
+                    历史统计
+                </h2>
+                <span className="text-xs text-muted-foreground">
+                    按上海时间（UTC+8）统计
+                </span>
             </div>
 
             {isCold503 ? (
                 <Card>
-                    <CardContent className="flex flex-col items-center justify-center gap-2.5 py-12 text-center">
+                    <CardContent className="flex flex-col items-center justify-center gap-2 py-12 text-center">
                         <Database className="size-8 text-muted-foreground/50" />
                         <p className="text-sm font-medium text-foreground">
-                            已确认账本统计尚未发布
+                            暂无历史统计
                         </p>
-                        <p className="max-w-lg text-xs leading-relaxed text-muted-foreground">
-                            /v2/statistic
-                            仅在收到独立备份权威确认的账本代际后开放公开读取，避免冷启动或未核验数据污染永久总量。实时集群状态区仍持续展示当前
-                            /v1 快照。
+                        <p className="max-w-md text-xs text-muted-foreground">
+                            归档数据就绪后，将展示累计请求总量与趋势。
                         </p>
                     </CardContent>
                 </Card>
@@ -247,7 +239,7 @@ export function LedgerTrendSection({
                             <div className="flex flex-wrap items-center gap-2">
                                 <CardTitle className="flex items-center gap-2 text-base">
                                     <Lock className="size-4 text-primary" />
-                                    已确认永久总量
+                                    累计请求总量
                                 </CardTitle>
                                 {data && (
                                     <>
@@ -288,7 +280,7 @@ export function LedgerTrendSection({
                                         {formatBigDecimal(data.total)}
                                     </span>
                                     <span className="text-xs text-muted-foreground tabular-nums">
-                                        含未结账估算{" "}
+                                        估算含未归档{" "}
                                         <strong className="font-mono font-medium text-foreground">
                                             {formatBigDecimal(
                                                 data.estimated_total,
@@ -303,16 +295,15 @@ export function LedgerTrendSection({
                                     <Tooltip>
                                         <TooltipTrigger asChild>
                                             <span className="cursor-default font-mono tabular-nums underline decoration-border decoration-dotted underline-offset-4">
-                                                结账水位{" "}
+                                                归档截至{" "}
                                                 {formatAbsoluteTime(
                                                     data.sealed_before,
                                                 )}
                                             </span>
                                         </TooltipTrigger>
                                         <TooltipContent>
-                                            水位之前的分桶已不可变封印，共{" "}
-                                            {sealedPointCount} /{" "}
-                                            {chartData.length} 个已封印分桶
+                                            已归档 {sealedPointCount} /{" "}
+                                            {chartData.length} 个时段
                                         </TooltipContent>
                                     </Tooltip>
                                     <span className="font-mono tabular-nums">
@@ -377,8 +368,7 @@ export function LedgerTrendSection({
                             </div>
                             <span className="flex items-center gap-1 font-mono text-[11px] tabular-nums text-muted-foreground">
                                 <Info className="size-3" />
-                                {chartData.length} 个时间桶（上限 744 点 / 12
-                                个月）
+                                {chartData.length} 个时段
                             </span>
                         </div>
 
@@ -476,7 +466,7 @@ export function LedgerTrendSection({
                             </ChartContainer>
                         ) : (
                             <div className="flex h-48 items-center justify-center rounded-xl border border-dashed text-xs text-muted-foreground">
-                                所选窗口内暂无可展示的趋势分桶。
+                                所选时段暂无统计数据。
                             </div>
                         )}
 
@@ -487,12 +477,12 @@ export function LedgerTrendSection({
                                     <Alert variant="destructive">
                                         <AlertTriangle className="size-4" />
                                         <AlertTitle>
-                                            当前窗口检测到 {data.gaps.length}{" "}
-                                            段账本覆盖缺口
+                                            当前区间存在 {data.gaps.length}{" "}
+                                            处数据缺失
                                         </AlertTitle>
                                         <AlertDescription>
                                             <p className="text-xs">
-                                                以下区间因证据缺失或节点采样覆盖不足未计入增量曲线（图中以红点标出断点）：
+                                                以下时段因数据缺失未计入趋势曲线（图中以红点标出）：
                                             </p>
                                             <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
                                                 {data.gaps
@@ -528,7 +518,7 @@ export function LedgerTrendSection({
                                                     {formatInteger(
                                                         data.gaps.length - 8,
                                                     )}{" "}
-                                                    段缺口已省略。
+                                                    处已省略。
                                                 </p>
                                             )}
                                         </AlertDescription>
@@ -536,9 +526,7 @@ export function LedgerTrendSection({
                                 ) : (
                                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
                                         <CheckCircle2 className="size-3.5 text-[var(--status-healthy-fg)]" />
-                                        <span>
-                                            当前查询窗口内所有分桶均通过全节点覆盖率校验，无账本缺口。
-                                        </span>
+                                        <span>当前区间数据完整。</span>
                                     </div>
                                 )}
                             </>

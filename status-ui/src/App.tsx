@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Radio, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { ClusterHealthBanner } from "@/components/cluster-health-banner";
+import { HitokotoLogo } from "@/components/hitokoto-logo";
 import { LedgerTrendSection } from "@/components/ledger-trend-section";
 import { LiveMetricsSection } from "@/components/live-metrics-section";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -56,18 +57,13 @@ export function App() {
     }
 
     return (
-        <div className="min-h-dvh bg-background text-foreground">
-            <header className="sticky top-0 z-30 border-b bg-card/90 backdrop-blur-md">
+        <div className="flex min-h-dvh flex-col bg-background text-foreground">
+            <header className="sticky top-0 z-30 shrink-0 border-b bg-card/90 backdrop-blur-md">
                 <div className="mx-auto flex h-16 w-[94%] max-w-[1240px] items-center gap-3">
                     <div className="flex items-center gap-2.5">
-                        <span className="grid size-9 place-items-center rounded-xl bg-primary text-primary-foreground shadow-xs">
-                            <Radio className="size-5" />
-                        </span>
+                        <HitokotoLogo className="size-8 shrink-0" />
                         <span className="text-base font-bold tracking-tight">
-                            Hitokoto Status
-                        </span>
-                        <span className="hidden border-l pl-3 text-sm text-muted-foreground sm:inline">
-                            一言公开服务状态
+                            一言 · 服务状态
                         </span>
                     </div>
 
@@ -95,7 +91,7 @@ export function App() {
                 </div>
             </header>
 
-            <main className="mx-auto w-[94%] max-w-[1240px] space-y-8 py-7">
+            <main className="mx-auto w-[94%] max-w-[1240px] flex-1 space-y-8 py-7">
                 <ClusterHealthBanner
                     v1Data={v1Data}
                     isLoading={v1Query.isLoading}
@@ -122,14 +118,11 @@ export function App() {
                 </div>
             </main>
 
-            <footer className="border-t bg-card/50">
+            <footer className="shrink-0 border-t bg-card/50">
                 <div className="mx-auto flex w-[94%] max-w-[1240px] flex-col items-center justify-between gap-2 py-5 text-xs text-muted-foreground sm:flex-row">
-                    <span>
-                        Moe Next 公开只读状态页 · 数据源 /healthz、/v1/statistic
-                        与 /v2/statistic
-                    </span>
+                    <span>Moe · 一言服务状态</span>
                     <span className="font-mono">
-                        统计时区 Asia/Taipei (UTC+8)
+                        时区 Asia/Shanghai (UTC+8)
                     </span>
                 </div>
             </footer>

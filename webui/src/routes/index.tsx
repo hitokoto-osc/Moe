@@ -5,7 +5,6 @@ import {
     AlertCircle,
     KeyRound,
     Plus,
-    Radio,
     RefreshCw,
     Search,
     ShieldCheck,
@@ -13,6 +12,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { DiscoveryPreviewCard } from "@/components/discovery-preview-card";
+import { HitokotoLogo } from "@/components/hitokoto-logo";
 import { LedgerInspectionCard } from "@/components/ledger-inspection-card";
 import { NodeCertificateIssueDialog } from "@/components/node-certificate-issue-dialog";
 import {
@@ -146,11 +146,9 @@ function Dashboard() {
             <header className="sticky top-0 z-30 border-b bg-card/90 backdrop-blur-md">
                 <div className="mx-auto flex h-16 w-[94%] max-w-[1290px] items-center gap-3">
                     <div className="flex items-center gap-2.5">
-                        <span className="grid size-9 place-items-center rounded-xl bg-primary text-primary-foreground shadow-xs">
-                            <Radio className="size-5" />
-                        </span>
+                        <HitokotoLogo className="size-8 shrink-0" />
                         <span className="text-base font-bold tracking-tight">
-                            Moe Next
+                            Moe
                         </span>
                         <span className="hidden border-l pl-3 text-sm text-muted-foreground sm:inline">
                             管理控制台

@@ -5,6 +5,9 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   base: "/status/",
+  build: {
+    assetsInlineLimit: 0,
+  },
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {

@@ -6,6 +6,9 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
     base: "/admin/ui/",
+    build: {
+        assetsInlineLimit: 0,
+    },
     resolve: {
         alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
     },

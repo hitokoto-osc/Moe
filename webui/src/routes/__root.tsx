@@ -10,6 +10,7 @@ import { MotionConfig } from "motion/react";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import favicon from "../assets/hitokoto-icon.svg?url";
 import styles from "../styles.css?url";
 
 function RootDocument() {
@@ -60,9 +61,12 @@ export const Route = createRootRoute({
                 name: "viewport",
                 content: "width=device-width, initial-scale=1",
             },
-            { title: "Moe Next · 节点管理" },
+            { title: "Moe · 节点管理" },
         ],
-        links: [{ rel: "stylesheet", href: styles }],
+        links: [
+            { rel: "icon", type: "image/svg+xml", href: favicon },
+            { rel: "stylesheet", href: styles },
+        ],
     }),
     component: RootDocument,
 });

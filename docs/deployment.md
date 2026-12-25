@@ -1,4 +1,4 @@
-# Deploy Moe Next 2.1.0 and Hitokoto API 3.1.0
+# Deploy Moe Next 2.1.1 and Hitokoto API 3.1.0
 
 Use the [center stack](../deploy/compose/moe/) on a dedicated Linux host
 and one [node stack](../deploy/compose/node/) per independent API instance.
@@ -104,25 +104,44 @@ with read-only package access if the package is private.
 
 ### Startup checks and single-line PEM values
 
-For both `MOE_NEXT_PROBE_PEM` and `MOE_NEXT_ISSUER_CA_PEM`, inject the
+For `MOE_NEXT_PROBE_CA_PEM`, `MOE_NEXT_PROBE_PEM` and `MOE_NEXT_ISSUER_CA_PEM`, inject the
 original multiline PEM whenever possible. For single-line inputs, replace
 each line break with literal `\n` or `\r\n`, or use standard Base64 of
 the entire original PEM bundle including its line breaks, without wrapping.
 All forms undergo the same certificate and key checks. Keep encoded values
-in the secret manager too. The Compose entrypoint reads the probe identity
-from its mounted file.
+in the secret manager too.
+
+Moe trims surrounding whitespace from each `MOE_NEXT_*` environment value
+and removes one matching pair of outer single or double quotes. This covers
+quotes preserved by some panels and `env_file` readers. Unmatched outer
+quotes fail validation. YAML file values follow the usual YAML rules.
+
+For deployments without certificate mounts, set `MOE_NEXT_PROBE_CA_PEM`
+to the trusted snapshot CA certificates only. A nonempty value takes
+precedence over `security.probe_ca`, even if the file is missing. Invalid
+inline certificates fail validation. An unset or empty value keeps the file
+setting. Supply the client chain and private key separately in
+`MOE_NEXT_PROBE_PEM`.
+
+The example Compose entrypoint reads credentials from mounted files.
+For an environment-only setup in 1Panel, set the service entrypoint to
+`["/usr/local/bin/moe-next"]` and inject `MOE_NEXT_GATEWAY_KEY`,
+`MOE_NEXT_PROBE_PEM` and `MOE_NEXT_PROBE_CA_PEM` into the container.
+Pass `MOE_NEXT_DATABASE` too if you previously used the database URL file.
+Keep the configuration mount. Restrict access to container inspection
+and rendered Compose output because both can expose credentials.
 
 Run `moe-next --check-config` with the same environment and mounts as the
 service. This validates supplied credentials and also accepts templates
 that omit them. At startup, `MOE_NEXT_GATEWAY_KEY` is required and must
-contain 64 lowercase hexadecimal characters. Configure `security.probe_ca`
-and `MOE_NEXT_PROBE_PEM` together. On failure, check stderr for the field
+contain 64 lowercase hexadecimal characters. Configure the probe CA
+and client identity together. On failure, check stderr for the field
 or override name and expected format. Invalid YAML and unknown keys get a
 generic diagnostic to avoid exposing input.
 
 ### Optional node signing with a dedicated intermediate CA
 
-The 2.1.0 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
+The 2.1.1 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
 and the one-time issuance modal in `/admin/ui/`. Leave `MOE_NEXT_ISSUER_CA_PEM`
 unset for manual operation. This signing key is independent of the probe
 client identity and the gateway key. Those credentials are still required.

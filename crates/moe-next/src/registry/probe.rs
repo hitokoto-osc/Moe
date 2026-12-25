@@ -1,6 +1,6 @@
 use super::{Error, Result, model::*};
 use crate::collector;
-use crate::config::{Field, Secret, Security, StartupResult};
+use crate::config::{Field, PEM_BEGIN, Secret, Security, StartupResult};
 use reqwest::{Certificate, Client, Identity, redirect::Policy, tls::TlsInfo};
 use rustls::{
     RootCertStore,
@@ -16,16 +16,42 @@ pub struct Proof {
     pub sampled: i64,
 }
 
+enum Mode {
+    Startup,
+    Template,
+}
+
 impl Probe {
     pub fn configured(security: &Security) -> StartupResult<Self> {
-        match Secret::ProbePem.read()? {
-            Some(pem) => Self::with_identity(security, &pem),
-            None if security.probe_ca.is_some() => Err(Secret::ProbePem.invalid()),
-            None => Ok(Self::default()),
-        }
+        Self::load(security, Mode::Startup)
     }
 
-    pub(crate) fn with_identity(security: &Security, pem: &str) -> StartupResult<Self> {
+    pub(crate) fn check_config(security: &Security) -> StartupResult<()> {
+        Self::load(security, Mode::Template).map(drop)
+    }
+
+    fn load(security: &Security, mode: Mode) -> StartupResult<Self> {
+        // Validate inline roots even when checking a template without a client identity.
+        let inline_roots = Secret::ProbeCaPem
+            .read()?
+            .map(|pem| {
+                let blocks = pem.matches(PEM_BEGIN).count();
+                Self::roots(pem.as_bytes())
+                    .filter(|certs| certs.len() == blocks)
+                    .ok_or_else(|| Secret::ProbeCaPem.invalid())
+            })
+            .transpose()?;
+        let Some(pem) = Secret::ProbePem.read()? else {
+            if matches!(mode, Mode::Startup)
+                && (inline_roots.is_some() || security.probe_ca.is_some())
+            {
+                return Err(Secret::ProbePem.invalid());
+            }
+            return Ok(Self::default());
+        };
+        if let Some(certs) = inline_roots {
+            return Self::client(certs, pem.as_bytes());
+        }
         let path = security
             .probe_ca
             .as_ref()
@@ -35,22 +61,28 @@ impl Probe {
     }
 
     pub fn new(ca: &[u8], pem: &[u8]) -> StartupResult<Self> {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let certs = Self::roots(ca).ok_or_else(|| Field::ProbeCa.invalid())?;
+        Self::client(certs, pem)
+    }
+
+    fn roots(ca: &[u8]) -> Option<Vec<Certificate>> {
         // Reqwest defers parsing its rustls trust anchors until build(). Check
         // them separately so a bad CA is not attributed to the client key.
         let mut roots = RootCertStore::empty();
+        let mut certs = Vec::new();
         for der in CertificateDer::pem_slice_iter(ca) {
-            roots
-                .add(der.map_err(|_| Field::ProbeCa.invalid())?)
-                .map_err(|_| Field::ProbeCa.invalid())?;
+            let der = der.ok()?;
+            certs.push(Certificate::from_der(&der).ok()?);
+            roots.add(der).ok()?;
         }
-        if roots.is_empty() {
-            return Err(Field::ProbeCa.invalid());
-        }
-        let cert = Certificate::from_pem(ca).map_err(|_| Field::ProbeCa.invalid())?;
+        (!roots.is_empty()).then_some(certs)
+    }
+
+    fn client(certs: Vec<Certificate>, pem: &[u8]) -> StartupResult<Self> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let id = Identity::from_pem(pem).map_err(|_| Secret::ProbePem.invalid())?;
         let client = Client::builder()
-            .tls_certs_only([cert])
+            .tls_certs_only(certs)
             .identity(id)
             .no_proxy()
             .redirect(Policy::none())

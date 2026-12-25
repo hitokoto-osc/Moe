@@ -68,7 +68,7 @@ def check_edge_network(stack):
 def check_center_network(stack):
     assert stack["networks"] == {"center": {"driver": "bridge"}}
     expected_ports = {
-        "moe-next": [
+        "moe": [
             "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080",
             "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081",
         ],
@@ -77,7 +77,8 @@ def check_center_network(stack):
         ],
     }
     for name, service in stack["services"].items():
-        assert service["networks"] == ["center"], name
+        expected = {"center": {"aliases": ["moe-next"]}} if name == "moe" else ["center"]
+        assert service["networks"] == expected, name
         assert "network_mode" not in service, name
         assert service.get("ports", []) == expected_ports.get(name, []), name
 
@@ -89,7 +90,7 @@ def main():
     moe = check_stack(
         COMPOSE / "moe",
         {
-            "moe-next",
+            "moe",
             "victoriametrics",
             "vmagent-infra",
             "vmalert",
@@ -102,12 +103,12 @@ def main():
     center = moe["docker-compose.yml"]["services"]
     check_edge_network(node["docker-compose.yml"])
     check_center_network(moe["docker-compose.yml"])
-    assert moe["moe-next.yml"]["public"]["host"] == "0.0.0.0"
-    assert moe["moe-next.yml"]["internal"]["host"] == "0.0.0.0"
-    assert moe["moe-next.yml"]["internal"]["allow_non_loopback"] is True
-    assert moe["moe-next.yml"]["tsdb"]["host"] == "victoriametrics"
-    assert moe["moe-next.yml"]["tsdb"]["write_port"] == 8428
-    assert moe["moe-next.yml"]["tsdb"]["read_port"] == 8428
+    assert moe["moe.yml"]["public"]["host"] == "0.0.0.0"
+    assert moe["moe.yml"]["internal"]["host"] == "0.0.0.0"
+    assert moe["moe.yml"]["internal"]["allow_non_loopback"] is True
+    assert moe["moe.yml"]["tsdb"]["host"] == "victoriametrics"
+    assert moe["moe.yml"]["tsdb"]["write_port"] == 8428
+    assert moe["moe.yml"]["tsdb"]["read_port"] == 8428
     assert center["grafana"]["environment"]["GF_SERVER_HTTP_ADDR"] == "0.0.0.0"
     assert center["grafana"]["environment"]["VM_READ_URL"] == "http://victoriametrics:8428"
     assert "-datasource.url=http://victoriametrics:8428" in center["vmalert"]["command"]
@@ -163,13 +164,13 @@ def main():
     version = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))[
         "package"
     ]["version"]
-    assert center["moe-next"]["image"] == f"ghcr.io/hitokoto-osc/moe:{version}"
-    exe = ROOT / "target/debug" / ("moe-next.exe" if os.name == "nt" else "moe-next")
+    assert center["moe"]["image"] == f"ghcr.io/hitokoto-osc/moe:{version}"
+    exe = ROOT / "target/debug" / ("moe.exe" if os.name == "nt" else "moe")
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copyfile(COMPOSE / "moe/moe-next.yml", Path(tmp) / "config.yml")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
+        shutil.copyfile(COMPOSE / "moe/moe.yml", Path(tmp) / "config.yml")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_")}
         subprocess.run([exe, "--check-config"], check=True, cwd=tmp, env=env)
-        env["MOE_NEXT_DATABASE"] = "postgres://postgres:5432/moe"
+        env["MOE_DATABASE"] = "postgres://postgres:5432/moe"
         subprocess.run([exe, "--check-config"], check=True, cwd=tmp, env=env)
     print("Moe configuration and remote write filters passed")
 

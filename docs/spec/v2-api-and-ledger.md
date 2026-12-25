@@ -1,4 +1,4 @@
-# Moe Next v2 statistics and settlement
+# Moe v2 statistics and settlement
 
 ## Public reads
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | site | Defaults to `all`. Accepts `other` or one of the [six named sites](v1-compatibility.md#four-intentional-corrections). |
 | from, to | Supply both or neither. Use nonnegative Unix seconds on whole UTC hours in a half-open interval. At most 12 calendar months. |
-| grain | `hour` (default), `day` or `month`. Days and months use Asia/Taipei. First and last buckets are clipped to the requested range. |
+| grain | `hour` (default), `day` or `month`. Days and months use Asia/Shanghai. First and last buckets are clipped to the requested range. |
 
 Invalid parameters, duplicate fields, arbitrary query expressions and more than 744 points return 400. A full concurrency budget returns 429. The process caches normalized queries for 60 seconds per generation, coalesces concurrent misses and bounds the number of entries. A new publication replaces the cache.
 
@@ -53,7 +53,7 @@ The default `victoria_metrics` backend uses `127.0.0.1:8428/api/v1/write`. The r
 
 Use the [database workflow](storage.md) and a consistent backup. Stop the daemon writer before offline mutations. Preserve all registry revisions and evidence. Verify every independent history, including retired sources and inherited Redis or disk copies, before choosing a common UTC hour T. A missing or ambiguous source requires reconciliation before approval. The live v1 sum is only a cross-check.
 
-Run `moe-next --freeze` with one JSON object on stdin. Example values below are synthetic. Supply an actual evidence digest and the exact active and draining roster at T.
+Run `moe --freeze` with one JSON object on stdin. Example values below are synthetic. Supply an actual evidence digest and the exact active and draining roster at T.
 
 ```json
 {
@@ -72,7 +72,7 @@ For each node verify the same-tick lifetime C, process P and its own durable rec
 
 ## Reconciliation and independent publication
 
-The daemon scans at startup and at ten minutes past each hour. For an offline run use `moe-next --reconcile`. It recalculates the open 48 hours plus catch-up from the watermark in bounded partitions. The scheduler coalesces open rows by node, site and UTC hour, flushing on five seconds of silence, a maximum age of 60 seconds, 500 keys or shutdown. Only a completed scan can request sealing. Registry commands and evidence remain immediate. Every mutation shares one serialized writer.
+The daemon scans at startup and at ten minutes past each hour. For an offline run use `moe --reconcile`. It recalculates the open 48 hours plus catch-up from the watermark in bounded partitions. The scheduler coalesces open rows by node, site and UTC hour, flushing on five seconds of silence, a maximum age of 60 seconds, 500 keys or shutdown. Only a completed scan can request sealing. Registry commands and evidence remain immediate. Every mutation shares one serialized writer.
 
 Use the registry revision and active interval intersection for expected seconds. Keep one row per site, with no duplicate all row. Deduplicate raw points by timestamp. Split at decreases or process restarts. Require matching instance, generation, site mapping, ordered receipts, complete coverage and agreement of P and C deltas at both endpoints. Gaps longer than 30 seconds, partial activation hours, missing anchors and unverified restarts block automatic settlement. Preserve and investigate these intervals. The 12 retained anchors allow replay after six hours if sampling and durable evidence survived. They cannot prove intermediate coverage.
 
@@ -82,14 +82,14 @@ Configure `tsdb.receipt` as a read-only mount from a separate backup authority. 
 
 | Receipt field | Required evidence |
 | --- | --- |
-| state | Exact `moe-next --inspect-ledger` output from the verified restore, including manifest hash, generation, sealed_before and every scope total. |
+| state | Exact `moe --inspect-ledger` output from the verified restore, including manifest hash, generation, sealed_before and every scope total. |
 | backup_hash | Lowercase SHA-256 digest of the immutable recovery point. |
 | drained_through | UTC second through which all relevant agent queues have drained. |
 | confirmed_at | UTC second of the authority's verification. |
 
 Only the confirmed generation may become public. Commit the local publication record before the in-memory switch. A local generation awaiting acknowledgment cannot advance again. Missing receipts inhibit new publication and settlement. A warm process retains the last confirmed view. A cold process needs the independent record. `--verify-recovery` uses the read-only connection, compares the restored generation, manifest, watermarks and all scopes against the independent record and local publication history, and rejects a rollback. Restore in an isolated directory, fence the old writer and verify before resuming replay. Run shadow comparison for at least seven days and require the new confirmed series to catch up to each frozen public high before switching traffic.
 
-For an approved positive late adjustment, pass `correction_id`, `site`, `amount`, `approved_by` and `evidence_hash` as JSON on stdin to `moe-next --correct`. Target a single disjoint site. The writer adjusts that site and all together, records the evidence and increments the generation. The same ID and payload replay without incrementing. Changes under that ID fail. Publication again waits for independent backup.
+For an approved positive late adjustment, pass `correction_id`, `site`, `amount`, `approved_by` and `evidence_hash` as JSON on stdin to `moe --correct`. Target a single disjoint site. The writer adjusts that site and all together, records the evidence and increments the generation. The same ID and payload replay without incrementing. Changes under that ID fail. Publication again waits for independent backup.
 
 ## Verification
 

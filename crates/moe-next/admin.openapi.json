@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Moe Next Admin API",
+    "title": "Moe Admin API",
     "description": "Control-plane registry, HTTP SD preview, and ledger inspection API.",
     "license": {
       "name": ""

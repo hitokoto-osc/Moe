@@ -224,17 +224,22 @@ def main():
     assert datasource["type"] == "prometheus" and datasource["access"] == "proxy"
     assert datasource["url"] == "$VM_READ_URL"
     (provider,) = configs[provisioning / "dashboards/hitokoto.yml"]["providers"]
+    assert provider["folder"] == "Moe"
     assert provider["type"] == "file" and provider["options"]["path"].endswith(
         "/hitokoto"
     )
     docs = list(GRAFANA.rglob("*.json"))
     assert set(docs) == {
         GRAFANA / "dashboards/hitokoto-api-overview.json",
-        GRAFANA / "dashboards/moe-next-pipeline-health.json",
+        GRAFANA / "dashboards/moe-pipeline-health.json",
     }
     for path in docs:
         doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
-        dashboard(doc, path.stem, datasource)
+        uid = path.stem
+        if uid == "moe-pipeline-health":
+            uid = "moe-next-pipeline-health"  # Existing bookmarks use this UID.
+            assert doc["title"] == "Moe pipeline health"
+        dashboard(doc, uid, datasource)
         print(f"{path.name}: {len(doc['panels'])} panels")
 
     alerts = set()

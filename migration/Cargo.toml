@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+moe-env.workspace = true
 sea-orm.workspace = true
 entity = { path = "../entity" }
 sea-orm-migration.workspace = true

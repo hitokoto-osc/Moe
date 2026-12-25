@@ -1,12 +1,17 @@
 #!/bin/sh
 set -eu
 
-# Keep credentials out of the Compose model and forward offline CLI arguments.
-MOE_NEXT_GATEWAY_KEY=$(cat /run/identity/gateway-key)
-MOE_NEXT_PROBE_PEM=$(cat /run/identity/probe.pem)
-export MOE_NEXT_GATEWAY_KEY MOE_NEXT_PROBE_PEM
-if [ -f /run/identity/database-url ]; then
-    MOE_NEXT_DATABASE=$(cat /run/identity/database-url)
-    export MOE_NEXT_DATABASE
+# Explicit environment settings (including legacy ones) take priority over mounts.
+if [ -z "${MOE_GATEWAY_KEY:-}${MOE_NEXT_GATEWAY_KEY:-}" ] && [ -f /run/identity/gateway-key ]; then
+    MOE_GATEWAY_KEY=$(cat /run/identity/gateway-key)
+    export MOE_GATEWAY_KEY
 fi
-exec /usr/local/bin/moe-next "$@"
+if [ -z "${MOE_PROBE_PEM:-}${MOE_NEXT_PROBE_PEM:-}" ] && [ -f /run/identity/probe.pem ]; then
+    MOE_PROBE_PEM=$(cat /run/identity/probe.pem)
+    export MOE_PROBE_PEM
+fi
+if [ -z "${MOE_DATABASE:-}${MOE_NEXT_DATABASE:-}" ] && [ -f /run/identity/database-url ]; then
+    MOE_DATABASE=$(cat /run/identity/database-url)
+    export MOE_DATABASE
+fi
+exec /usr/local/bin/moe "$@"

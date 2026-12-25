@@ -14,27 +14,37 @@ use strum::{EnumString, IntoStaticStr};
 use url::Url;
 use zeroize::Zeroizing;
 
-const ENV_PREFIX: &str = "MOE_NEXT_";
+use moe_env::PREFIX as ENV_PREFIX;
+
+// Compose uses these for host port mappings and the node agent. They are
+// not settings of the service, even when a panel forwards its entire env_file.
+#[derive(EnumString)]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+enum ComposeVariable {
+    PublicPort,
+    ControlPort,
+    WriteUrl,
+}
 
 #[derive(Clone, Copy, EnumString, IntoStaticStr, strum::EnumMessage)]
 pub enum Secret {
     #[strum(
-        serialize = "MOE_NEXT_GATEWAY_KEY",
+        serialize = "MOE_GATEWAY_KEY",
         message = "expected 64 lowercase hex characters"
     )]
     GatewayKey,
     #[strum(
-        serialize = "MOE_NEXT_PROBE_PEM",
-        message = "expected a PEM certificate chain and matching private key paired with MOE_NEXT_PROBE_CA_PEM or security.probe_ca"
+        serialize = "MOE_PROBE_PEM",
+        message = "expected a PEM certificate chain and matching private key paired with MOE_PROBE_CA_PEM or security.probe_ca"
     )]
     ProbePem,
     #[strum(
-        serialize = "MOE_NEXT_PROBE_CA_PEM",
+        serialize = "MOE_PROBE_CA_PEM",
         message = "expected a PEM bundle of trusted snapshot CA certificates"
     )]
     ProbeCaPem,
     #[strum(
-        serialize = "MOE_NEXT_ISSUER_CA_PEM",
+        serialize = "MOE_ISSUER_CA_PEM",
         message = "expected a valid intermediate CA chain and one matching PKCS#8 private key"
     )]
     IssuerCaPem,
@@ -42,10 +52,9 @@ pub enum Secret {
 impl Secret {
     pub(crate) fn read(self) -> StartupResult<Option<Zeroizing<String>>> {
         let key: &'static str = self.into();
-        let Some(raw) = std::env::var_os(key) else {
+        let Some(value) = moe_env::read(key).map_err(|_| self.invalid())? else {
             return Ok(None);
         };
-        let value = env_value(raw).ok_or_else(|| self.invalid())?;
         Ok(Some(match self {
             Self::GatewayKey => value,
             Self::ProbeCaPem if value.is_empty() => return Ok(None),
@@ -54,23 +63,6 @@ impl Secret {
             }
         }))
     }
-}
-
-// Some env_file readers preserve the delimiters. Remove at most one matched
-// pair in place, before decoding PEM, without copying the enclosed credential.
-fn env_value(raw: std::ffi::OsString) -> Option<Zeroizing<String>> {
-    let mut value = Zeroizing::new(raw.into_string().ok()?);
-    let start = value.len() - value.trim_start().len();
-    let trimmed = value.trim();
-    let quotes = match trimmed.as_bytes() {
-        [b'"', .., b'"'] | [b'\'', .., b'\''] => 1,
-        [b'"' | b'\'', ..] | [.., b'"' | b'\''] => return None,
-        _ => 0,
-    };
-    let end = start + trimmed.len() - quotes;
-    value.truncate(end);
-    value.drain(..start + quotes);
-    Some(value)
 }
 
 pub(crate) const PEM_BEGIN: &str = "-----BEGIN ";
@@ -228,22 +220,29 @@ fn allowed_internal_host(host: IpAddr, allow_non_loopback: bool) -> bool {
 }
 pub fn load() -> StartupResult<Settings> {
     let mut env = std::collections::HashMap::new();
-    for (key, value) in std::env::vars_os() {
+    for (key, _) in std::env::vars_os() {
         let Ok(key) = key.into_string() else { continue };
-        let Some(suffix) = key.strip_prefix(ENV_PREFIX) else {
+        let Some(suffix) = moe_env::suffix(&key) else {
             continue;
         };
-        if key.parse::<Secret>().is_ok() {
+        let key = format!("{ENV_PREFIX}{suffix}");
+        if key.parse::<Secret>().is_ok()
+            || suffix.parse::<ComposeVariable>().is_ok()
+            || env.contains_key(&key)
+        {
             continue;
         }
-        let mut value = env_value(value).ok_or_else(|| {
+        let Some(mut value) = moe_env::read(&key).map_err(|_| {
             suffix
                 .to_ascii_lowercase()
                 .replace("__", ".")
                 .parse::<Field>()
                 .unwrap_or(Field::File)
                 .problem("expected a UTF-8 environment value with balanced outer quotes")
-        })?;
+        })?
+        else {
+            continue;
+        };
         env.insert(key, std::mem::take(&mut *value));
     }
     let source = Config::builder()
@@ -286,29 +285,10 @@ pub fn schema() -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Secret, Settings, StartupError, allowed_internal_host, env_value, normalize_pem};
+    use super::{Secret, Settings, StartupError, allowed_internal_host, normalize_pem};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::net::IpAddr;
     use zeroize::Zeroizing;
-
-    #[test]
-    fn env_delimiters_are_trimmed_once_without_unescaping_contents() {
-        for (input, expected) in [
-            ("  unquoted\t", "unquoted"),
-            ("  'quoted' \n", "quoted"),
-            ("\" 'nested' \"", " 'nested' "),
-            ("\"'nested'\"", "'nested'"),
-            ("'a\"b'", "a\"b"),
-            ("\"\"", ""),
-            (" \t ", ""),
-            ("　'配置'　", "配置"),
-        ] {
-            assert_eq!(env_value(input.into()).unwrap().as_str(), expected);
-        }
-        for input in ["\"", "'", "'partial", "partial\"", "'mixed\""] {
-            assert!(env_value(input.into()).is_none());
-        }
-    }
 
     #[test]
     fn pem_transport_preserves_multiline_and_expands_only_single_line_separators() {

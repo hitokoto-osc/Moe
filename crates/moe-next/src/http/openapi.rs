@@ -18,7 +18,7 @@ use utoipa::OpenApi;
 #[derive(OpenApi)]
 #[openapi(
     info(
-        title = "Moe Next Admin API",
+        title = "Moe Admin API",
         version = env!("CARGO_PKG_VERSION"),
         description = "Control-plane registry, HTTP SD preview, and ledger inspection API."
     ),
@@ -77,7 +77,7 @@ pub struct AdminApiDoc;
 #[derive(OpenApi)]
 #[openapi(
     info(
-        title = "Moe Next Public API",
+        title = "Moe Public API",
         version = env!("CARGO_PKG_VERSION"),
         description = "Read-only public health, live v1 cluster statistics, and backup-confirmed v2 ledger statistics."
     ),

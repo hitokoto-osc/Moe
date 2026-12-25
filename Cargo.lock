@@ -1784,6 +1784,7 @@ name = "migration"
 version = "2.1.2"
 dependencies = [
  "entity",
+ "moe-env",
  "sea-orm",
  "sea-orm-migration",
  "strum",
@@ -1814,7 +1815,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "moe-next"
+name = "moe"
 version = "2.1.2"
 dependencies = [
  "arc-swap",
@@ -1830,6 +1831,7 @@ dependencies = [
  "hmac 0.12.1",
  "ipnet",
  "migration",
+ "moe-env",
  "pem",
  "prost",
  "rcgen",
@@ -1857,6 +1859,13 @@ dependencies = [
  "utoipa",
  "uuid",
  "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "moe-env"
+version = "0.1.0"
+dependencies = [
  "zeroize",
 ]
 

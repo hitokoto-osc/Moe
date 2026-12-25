@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Moe Next Public API",
+    "title": "Moe Public API",
     "description": "Read-only public health, live v1 cluster statistics, and backup-confirmed v2 ledger statistics.",
     "license": {
       "name": ""
@@ -88,7 +88,7 @@
           {
             "name": "grain",
             "in": "query",
-            "description": "Aggregation bucket grain (hour, day, or month in Asia/Taipei; at most 744 points)",
+            "description": "Aggregation bucket grain (hour, day, or month in Asia/Shanghai; at most 744 points)",
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/Grain"

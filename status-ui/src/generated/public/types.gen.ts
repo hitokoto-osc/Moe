@@ -228,7 +228,7 @@ export type GetV2StatisticData = {
          */
         to?: number;
         /**
-         * Aggregation bucket grain (hour, day, or month in Asia/Taipei; at most 744 points)
+         * Aggregation bucket grain (hour, day, or month in Asia/Shanghai; at most 744 points)
          */
         grain?: Grain;
     };

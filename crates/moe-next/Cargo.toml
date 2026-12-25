@@ -1,10 +1,11 @@
 [package]
-name = "moe-next"
+name = "moe"
 version = "2.1.2"
 edition = "2024"
 publish = false
 
 [dependencies]
+moe-env.workspace = true
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"

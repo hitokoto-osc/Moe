@@ -1,8 +1,29 @@
 use super::*;
 
 #[test]
-fn taipei_boundaries_are_clipped_and_point_count_is_bounded() {
-    let t = Taipei
+fn shanghai_summer_time_sets_historical_day_and_month_boundaries() {
+    // In July 1988 Shanghai observed UTC+9. Midnight was 15:00 UTC.
+    let midnight = chrono::Utc
+        .with_ymd_and_hms(1988, 6, 30, 15, 0, 0)
+        .unwrap()
+        .timestamp();
+    for grain in [Grain::Day, Grain::Month] {
+        let q = Query {
+            from: Some(midnight - HOUR),
+            to: Some(midnight + HOUR),
+            grain,
+            ..Default::default()
+        };
+        assert_eq!(
+            q.windows().unwrap(),
+            vec![(midnight - HOUR, midnight), (midnight, midnight + HOUR)]
+        );
+    }
+}
+
+#[test]
+fn shanghai_boundaries_are_clipped_and_point_count_is_bounded() {
+    let t = Shanghai
         .with_ymd_and_hms(2024, 2, 29, 23, 0, 0)
         .unwrap()
         .timestamp();

@@ -119,7 +119,7 @@ fn file_writer(settings: &FileSettings) -> StartupResult<(NonBlocking, WorkerGua
     let file = rolling::Builder::new()
         .rotation(rolling::Rotation::DAILY)
         .max_log_files(usize::from(settings.max_files.get()))
-        .filename_prefix("moe-next.log")
+        .filename_prefix("moe.log")
         .build(&settings.dir)
         .map_err(|_| Field::LogDir.invalid())?;
     Ok(NonBlockingBuilder::default()
@@ -141,7 +141,7 @@ pub(crate) fn start(settings: &Settings) -> StartupResult<Option<WorkerGuard>> {
         (false, None) => return Ok(None),
     };
     let registry = tracing_subscriber::registry()
-        .with(Targets::new().with_target("moe_next", tracing::Level::from(settings.level)));
+        .with(Targets::new().with_target("moe", tracing::Level::from(settings.level)));
     let layer = fmt::layer().with_ansi(false).with_writer(writer);
     match settings.format {
         Format::Text => registry.with(layer).try_init(),

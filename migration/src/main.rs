@@ -14,11 +14,11 @@ async fn main() -> ExitCode {
         eprintln!("Usage: migration up|down");
         return ExitCode::FAILURE;
     };
-    let Ok(url) = env::var("MOE_NEXT_DATABASE") else {
-        eprintln!("Set MOE_NEXT_DATABASE");
+    let Ok(Some(mut url)) = moe_env::read(moe_env::DATABASE) else {
+        eprintln!("Moe: set {}", moe_env::DATABASE);
         return ExitCode::FAILURE;
     };
-    let mut opts = ConnectOptions::new(url);
+    let mut opts = ConnectOptions::new(std::mem::take(&mut *url));
     opts.sqlx_logging(false)
         .max_connections(1)
         .map_sqlx_sqlite_opts(|o| o.create_if_missing(true).foreign_keys(true));

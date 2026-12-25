@@ -1,8 +1,8 @@
-# Moe Next
+# Moe
 
 **[Production deployment guide](docs/deployment.md)** · [Edge Compose](deploy/compose/node/) · [Moe Compose](deploy/compose/moe/)
 
-Moe Next is the Rust service behind Hitokoto's public status page and
+Moe is the Rust service behind Hitokoto's public status page and
 statistics APIs. It combines live node snapshots with a durable request
 ledger. The live count can fall when a node goes offline. For a permanent
 total, use the decimal string returned by `GET /v2/statistic` after a
@@ -16,7 +16,7 @@ and its [recorded regression fixtures](tests/fixtures/fc4e981/).
 
 | Component | Responsibility |
 | --- | --- |
-| [Moe Next](crates/moe-next/) | Rust 2024 and Axum serve two listeners. A collector polls private HTTPS snapshots every six seconds and publishes an immutable view of public nodes. |
+| [Moe](crates/moe-next/) | Rust 2024 and Axum serve two listeners. A collector polls private HTTPS snapshots every six seconds and publishes an immutable view of public nodes. |
 | [Registry and storage](docs/spec/storage.md) | SeaORM 2 supports SQLite and PostgreSQL through shared [entities](entity/) and [migrations](migration/). Run one writer per database. |
 | [Metrics and ledger](docs/spec/v2-api-and-ledger.md) | vmagent sends filtered samples through the private remote write proxy to VictoriaMetrics. The ledger reconciles raw counters and preserves settled totals across raw data retention windows. |
 | [Grafana and vmalert](deploy/grafana/README.md) | Provision the API and pipeline dashboards and [alert rules](deploy/vmalert/rules.yml). Infrastructure metrics use separate private scrapes. |
@@ -57,12 +57,12 @@ cargo build --workspace --bins --examples --locked
 
 For a local instance, copy [the example](crates/moe-next/config.example.yml)
 to `config.yml` in the working directory. It defaults to SQLite in `moe.db`.
-Supply `MOE_NEXT_GATEWAY_KEY` through your secret manager as 32 random bytes
+Supply `MOE_GATEWAY_KEY` through your secret manager as 32 random bytes
 encoded in lowercase hexadecimal. Validate the configuration before starting the service.
 
 ```sh
-cargo run --locked -p moe-next -- --check-config
-cargo run --locked -p moe-next
+cargo run --locked -p moe -- --check-config
+cargo run --locked -p moe
 ```
 
 Open [the status page](http://127.0.0.1:8080/status/) or check

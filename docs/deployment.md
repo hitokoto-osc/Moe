@@ -412,6 +412,61 @@ curl -fsS --cacert private/moe/snapshot-ca.pem --cert private/moe/probe.pem \
   --key private/moe/probe.pem https://10.24.0.11:9443/snapshot | jq '.sample.instance_id'
 ```
 
+### Optional zero-host-TUN EasyTier mesh across public networks
+
+When edge nodes sit across different cloud providers or regions without a shared
+VPC, use the optional EasyTier overlays instead of host-level VPN daemons. Both
+stacks avoid `network_mode: host` so neither host gains a TUN device or altered
+host routing tables, and both set `ET_PRIVATE_MODE=true` so the center's public
+`11010` listener never relays traffic for unrelated EasyTier virtual networks.
+Pick an uncommon RFC1918 subnet such as `10.219.48.0/24` to avoid colliding
+with cloud provider defaults.
+
+1. **Center overlay** ([deploy/compose/moe/docker-compose.easytier.yml](../deploy/compose/moe/docker-compose.easytier.yml)):
+   - `easytier` joins the `center` bridge with DNS aliases `moe` and `moe-next`,
+     creates a container-scoped TUN device inside its own isolated network
+     namespace (`10.219.48.1/24`), publishes `11010/udp` and `11010/tcp` for
+     incoming edge peers, and takes over `moe`'s host-loopback bindings
+     (`127.0.0.1:8080`, `127.0.0.1:8081`).
+   - `moe` switches to `network_mode: "service:easytier"` (clearing its own
+     `ports` and `networks`), so it can probe `https://10.219.48.x:9443/snapshot`
+     over the mesh while still reaching `victoriametrics:8428` and
+     `postgres:5432` through `center` bridge DNS.
+   - **Reachability scope**: because `moe` shares `easytier`'s network namespace
+     where `moe` binds `0.0.0.0:8080` and `0.0.0.0:8081`, any peer admitted to
+     this EasyTier network can reach `10.219.48.1:8080` and `10.219.48.1:8081`
+     directly over the mesh (not only via external Nginx). Keep
+     `ET_PRIVATE_MODE=true`, generate a dedicated 32-byte random
+     `EASYTIER_NETWORK_SECRET` (`openssl rand -hex 32`), admit only trusted Moe
+     edge nodes to this mesh, and keep admin authentication enforced by the
+     external gateway checks rather than relying on network isolation alone.
+   - Set `MOE_SECURITY__ALLOWED_CIDR=10.219.48.0/24`, `EASYTIER_NETWORK_NAME`
+     and `EASYTIER_NETWORK_SECRET` in `.env`, allow `11010/udp` and `11010/tcp`
+     on the center firewall, then validate and start:
+   ```sh
+   docker compose -f docker-compose.yml -f docker-compose.easytier.yml config --quiet
+   docker compose -f docker-compose.yml -f docker-compose.easytier.yml up -d
+   ```
+2. **Edge node overlay** ([deploy/compose/node/docker-compose.easytier.yml](../deploy/compose/node/docker-compose.easytier.yml)):
+   - `easytier` runs in pure userspace `--no-tun --no-listener` mode on the
+     `edge` bridge with `ET_PRIVATE_MODE=true`, **no `/dev/net/tun`**,
+     **no `NET_ADMIN`**, **no `privileged`** and **no embedded Nginx**.
+   - Inject the exact same `EASYTIER_NETWORK_NAME` and `EASYTIER_NETWORK_SECRET`
+     as the center in `.env`, and set `EASYTIER_CENTER_PEER` (for example
+     `udp://<center-public-ip>:11010`).
+   - **Proxy reachability scope**: EasyTier's `-n <local_ip>/32-><virtual_ip>/32`
+     maps the **entire IP address** across all ports, not only TCP `9443`. Set
+     `EASYTIER_SNAPSHOT_LOCAL_IP` to a dedicated mTLS `/snapshot` proxy
+     container IP on `edge` that exposes **only** TCP `9443` (and rejects all
+     other ports), never the Docker bridge gateway or a multi-service host IP.
+     Assign each node a unique `EASYTIER_NODE_VIRTUAL_IP` (e.g. `10.219.48.11`).
+   - Issue the node certificate with private IP SAN `10.219.48.11` and enroll
+     its snapshot address as `10.219.48.11:9443`. Validate and start:
+   ```sh
+   docker compose -f docker-compose.yml -f docker-compose.easytier.yml config --quiet
+   docker compose -f docker-compose.yml -f docker-compose.easytier.yml up -d
+   ```
+
 ### Enroll, approve and start writing
 
 In the admin console, create a pending node with the registered node ID,

@@ -1,0 +1,31 @@
+# Optional EasyTier pure-userspace overlay with zero TUN and zero privileges.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.easytier.yml config --quiet
+#   docker compose -f docker-compose.yml -f docker-compose.easytier.yml up -d
+#
+# EasyTier runs in `--no-tun --no-listener` mode on the isolated `edge` bridge
+# (no `/dev/net/tun`, no `NET_ADMIN`, no `privileged`, no `network_mode: host`,
+# no embedded Nginx), with `ET_PRIVATE_MODE=true`.
+# `-n` maps every port on `EASYTIER_SNAPSHOT_LOCAL_IP` to `EASYTIER_NODE_VIRTUAL_IP`
+# (e.g. 10.219.48.11), so `EASYTIER_SNAPSHOT_LOCAL_IP` MUST be a dedicated mTLS
+# `/snapshot` proxy upstream IP exposing ONLY TCP 9443 (never a Docker bridge
+# gateway or multi-service host IP). Set `EASYTIER_NETWORK_NAME` and
+# `EASYTIER_NETWORK_SECRET` to match the center.
+services:
+  easytier:
+    image: easytier/easytier:v2.7.2
+    networks: [edge]
+    restart: unless-stopped
+    environment:
+      ET_NETWORK_NAME: ${EASYTIER_NETWORK_NAME:-hitokoto-moe}
+      ET_NETWORK_SECRET: ${EASYTIER_NETWORK_SECRET:?Set a strong EasyTier network secret}
+      ET_PRIVATE_MODE: "true"
+    command:
+      - --no-tun
+      - --no-listener
+      - --hostname
+      - ${HITOKOTO_SERVER_ID:?Set a unique server ID}
+      - -p
+      - ${EASYTIER_CENTER_PEER:-udp://center.example.invalid:11010}
+      - -n
+      - ${EASYTIER_SNAPSHOT_LOCAL_IP:-172.30.10.2}/32->${EASYTIER_NODE_VIRTUAL_IP:-10.219.48.11}/32

@@ -12,11 +12,34 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "deploy/compose"
+EASYTIER_IMAGE = "easytier/easytier:v2.7.2"
+
+
+class ComposeLoader(yaml.SafeLoader):
+    """YAML loader that accepts Docker Compose `!reset` tags."""
+
+
+def _construct_reset(loader, node):
+    if isinstance(node, yaml.ScalarNode):
+        val = loader.construct_scalar(node)
+        return None if val in ("", "null", "~") else val
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node)
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node)
+    return None
+
+
+ComposeLoader.add_constructor("!reset", _construct_reset)
+
+
+def load_yaml(path):
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=ComposeLoader)
 
 
 def check_stack(folder, required):
     configs = {
-        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+        path.name: load_yaml(path)
         for path in folder.glob("*.yml")
     }
     compose = configs["docker-compose.yml"]
@@ -83,6 +106,46 @@ def check_center_network(stack):
         assert service.get("ports", []) == expected_ports.get(name, []), name
 
 
+def check_easytier_overlays(node_overlay, moe_overlay):
+    for overlay in (node_overlay, moe_overlay):
+        for name, service in overlay["services"].items():
+            assert service.get("network_mode") != "host", name
+            assert "nginx" not in service.get("image", "").lower(), name
+            assert not service.get("privileged"), name
+
+    node_et = node_overlay["services"]["easytier"]
+    assert set(node_overlay["services"]) == {"easytier"}
+    assert node_et["image"] == EASYTIER_IMAGE
+    assert node_et["networks"] == ["edge"]
+    assert "cap_add" not in node_et and "devices" not in node_et
+    assert "ports" not in node_et
+    assert ":?" in node_et["environment"]["ET_NETWORK_SECRET"]
+    assert node_et["environment"]["ET_PRIVATE_MODE"] == "true"
+    node_cmd = node_et["command"]
+    assert "--no-tun" in node_cmd and "--no-listener" in node_cmd
+    assert "-n" in node_cmd and "-p" in node_cmd
+    assert "-i" not in node_cmd and "--ipv4" not in node_cmd
+
+    center_et = moe_overlay["services"]["easytier"]
+    center_moe = moe_overlay["services"]["moe"]
+    assert set(moe_overlay["services"]) == {"easytier", "moe"}
+    assert center_et["image"] == EASYTIER_IMAGE
+    assert center_et["networks"] == {"center": {"aliases": ["moe", "moe-next"]}}
+    assert "network_mode" not in center_et
+    assert ":?" in center_et["environment"]["ET_NETWORK_SECRET"]
+    assert center_et["environment"]["ET_PRIVATE_MODE"] == "true"
+    assert center_et["ports"] == [
+        "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080",
+        "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081",
+        "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/udp",
+        "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/tcp",
+    ]
+    assert center_moe["network_mode"] == "service:easytier"
+    assert center_moe["networks"] is None and center_moe["ports"] is None
+    assert set(center_moe["depends_on"]) == {"victoriametrics", "easytier"}
+    print("easytier: zero-host-tun overlays checked")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run this test without Python optimization")
@@ -103,6 +166,10 @@ def main():
     center = moe["docker-compose.yml"]["services"]
     check_edge_network(node["docker-compose.yml"])
     check_center_network(moe["docker-compose.yml"])
+    check_easytier_overlays(
+        node["docker-compose.easytier.yml"],
+        moe["docker-compose.easytier.yml"],
+    )
     assert moe["moe.yml"]["public"]["host"] == "0.0.0.0"
     assert moe["moe.yml"]["internal"]["host"] == "0.0.0.0"
     assert moe["moe.yml"]["internal"]["allow_non_loopback"] is True

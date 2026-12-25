@@ -1,0 +1,52 @@
+# Optional EasyTier mesh overlay with zero host TUN or host-network intrusion.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.easytier.yml config --quiet
+#   docker compose -f docker-compose.yml -f docker-compose.easytier.yml up -d
+#
+# EasyTier runs inside its own container network namespace on the `center` bridge
+# (never `network_mode: host`), so its TUN interface stays isolated inside this
+# container without modifying host interfaces or host routing tables.
+# `ET_PRIVATE_MODE=true` prevents the public `11010` listener from relaying
+# unrelated EasyTier networks. `moe` shares `easytier`'s namespace (preserving
+# `moe` and `moe-next` DNS aliases on `center`) to probe edge nodes over the
+# private RFC1918 mesh (example: 10.219.48.0/24) while still resolving
+# `victoriametrics` and `postgres` over `center` bridge DNS.
+# Because `moe` shares this namespace (`0.0.0.0:8080` and `0.0.0.0:8081`), only
+# admit trusted Moe edge nodes to this private mesh.
+services:
+  easytier:
+    image: easytier/easytier:v2.7.2
+    networks:
+      center:
+        aliases: [moe, moe-next]
+    ports:
+      - "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080"
+      - "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081"
+      - "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/udp"
+      - "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/tcp"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    restart: unless-stopped
+    environment:
+      ET_NETWORK_NAME: ${EASYTIER_NETWORK_NAME:-hitokoto-moe}
+      ET_NETWORK_SECRET: ${EASYTIER_NETWORK_SECRET:?Set a strong EasyTier network secret}
+      ET_PRIVATE_MODE: "true"
+    command:
+      - --hostname
+      - moe-center
+      - -i
+      - ${EASYTIER_CENTER_IP:-10.219.48.1/24}
+      - -l
+      - udp://0.0.0.0:11010
+      - -l
+      - tcp://0.0.0.0:11010
+
+  moe:
+    network_mode: "service:easytier"
+    networks: !reset null
+    ports: !reset null
+    depends_on:
+      - victoriametrics
+      - easytier

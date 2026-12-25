@@ -70,6 +70,10 @@ jobs:
         run: |
           docker compose --env-file deploy/compose/node/.env.example -f deploy/compose/node/docker-compose.yml --profile tracing config --quiet
           docker compose --env-file deploy/compose/moe/.env.example -f deploy/compose/moe/docker-compose.yml --profile postgres config --quiet
+          EASYTIER_NETWORK_SECRET=ci-validate-not-for-prod docker compose --env-file deploy/compose/node/.env.example \
+            -f deploy/compose/node/docker-compose.yml -f deploy/compose/node/docker-compose.easytier.yml --profile tracing config --quiet
+          EASYTIER_NETWORK_SECRET=ci-validate-not-for-prod docker compose --env-file deploy/compose/moe/.env.example \
+            -f deploy/compose/moe/docker-compose.yml -f deploy/compose/moe/docker-compose.easytier.yml --profile postgres config --quiet
           docker run --rm -v "$PWD/deploy/compose/node/otel-collector.yml:/etc/otelcol/config.yml:ro" \
             -e OTLP_ENDPOINT=https://traces.example.invalid otel/opentelemetry-collector-contrib:0.136.0 validate --config=/etc/otelcol/config.yml
           docker run --rm -v "$PWD/deploy/compose:/config:ro" victoriametrics/vmagent:v1.122.0 \

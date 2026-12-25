@@ -15,26 +15,8 @@ COMPOSE = ROOT / "deploy/compose"
 EASYTIER_IMAGE = "easytier/easytier:v2.7.2"
 
 
-class ComposeLoader(yaml.SafeLoader):
-    """YAML loader that accepts Docker Compose `!reset` tags."""
-
-
-def _construct_reset(loader, node):
-    if isinstance(node, yaml.ScalarNode):
-        val = loader.construct_scalar(node)
-        return None if val in ("", "null", "~") else val
-    if isinstance(node, yaml.SequenceNode):
-        return loader.construct_sequence(node)
-    if isinstance(node, yaml.MappingNode):
-        return loader.construct_mapping(node)
-    return None
-
-
-ComposeLoader.add_constructor("!reset", _construct_reset)
-
-
 def load_yaml(path):
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=ComposeLoader)
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
 def check_stack(folder, required):
@@ -106,15 +88,22 @@ def check_center_network(stack):
         assert service.get("ports", []) == expected_ports.get(name, []), name
 
 
-def check_easytier_overlays(node_overlay, moe_overlay):
-    for overlay in (node_overlay, moe_overlay):
-        for name, service in overlay["services"].items():
+def check_easytier_stacks(node_base, node_et_stack, moe_base, moe_et_stack):
+    for stack in (node_et_stack, moe_et_stack):
+        for name, service in stack["services"].items():
             assert service.get("network_mode") != "host", name
             assert "nginx" not in service.get("image", "").lower(), name
             assert not service.get("privileged"), name
 
-    node_et = node_overlay["services"]["easytier"]
-    assert set(node_overlay["services"]) == {"easytier"}
+    # Standalone node stack: identical to base stack plus pure-userspace EasyTier.
+    assert node_et_stack["name"] == node_base["name"]
+    assert node_et_stack["networks"] == node_base["networks"]
+    assert node_et_stack["volumes"] == node_base["volumes"]
+    assert set(node_et_stack["services"]) == set(node_base["services"]) | {"easytier"}
+    for name, base_service in node_base["services"].items():
+        assert node_et_stack["services"][name] == base_service, name
+
+    node_et = node_et_stack["services"]["easytier"]
     assert node_et["image"] == EASYTIER_IMAGE
     assert node_et["networks"] == ["edge"]
     assert "cap_add" not in node_et and "devices" not in node_et
@@ -125,10 +114,35 @@ def check_easytier_overlays(node_overlay, moe_overlay):
     assert "--no-tun" in node_cmd and "--no-listener" in node_cmd
     assert "-n" in node_cmd and "-p" in node_cmd
     assert "-i" not in node_cmd and "--ipv4" not in node_cmd
+    proxy_spec = node_cmd[node_cmd.index("-n") + 1]
+    assert "EASYTIER_SNAPSHOT_LOCAL_IP:?" in proxy_spec
 
-    center_et = moe_overlay["services"]["easytier"]
-    center_moe = moe_overlay["services"]["moe"]
-    assert set(moe_overlay["services"]) == {"easytier", "moe"}
+    # Standalone center stack: identical to base stack except `moe` shares `easytier`'s namespace.
+    assert moe_et_stack["name"] == moe_base["name"]
+    assert moe_et_stack["networks"] == moe_base["networks"]
+    assert moe_et_stack["volumes"] == moe_base["volumes"]
+    assert set(moe_et_stack["services"]) == set(moe_base["services"]) | {"easytier"}
+    for name, base_service in moe_base["services"].items():
+        if name != "moe":
+            assert moe_et_stack["services"][name] == base_service, name
+
+    base_moe_core = {
+        k: v
+        for k, v in moe_base["services"]["moe"].items()
+        if k not in ("networks", "ports", "depends_on")
+    }
+    center_moe = moe_et_stack["services"]["moe"]
+    et_moe_core = {
+        k: v
+        for k, v in center_moe.items()
+        if k not in ("network_mode", "depends_on")
+    }
+    assert et_moe_core == base_moe_core
+    assert center_moe["network_mode"] == "service:easytier"
+    assert "networks" not in center_moe and "ports" not in center_moe
+    assert set(center_moe["depends_on"]) == {"victoriametrics", "easytier"}
+
+    center_et = moe_et_stack["services"]["easytier"]
     assert center_et["image"] == EASYTIER_IMAGE
     assert center_et["networks"] == {"center": {"aliases": ["moe", "moe-next"]}}
     assert "network_mode" not in center_et
@@ -140,10 +154,7 @@ def check_easytier_overlays(node_overlay, moe_overlay):
         "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/udp",
         "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/tcp",
     ]
-    assert center_moe["network_mode"] == "service:easytier"
-    assert center_moe["networks"] is None and center_moe["ports"] is None
-    assert set(center_moe["depends_on"]) == {"victoriametrics", "easytier"}
-    print("easytier: zero-host-tun overlays checked")
+    print("easytier: standalone zero-host-tun stacks checked")
 
 
 def main():
@@ -166,8 +177,10 @@ def main():
     center = moe["docker-compose.yml"]["services"]
     check_edge_network(node["docker-compose.yml"])
     check_center_network(moe["docker-compose.yml"])
-    check_easytier_overlays(
+    check_easytier_stacks(
+        node["docker-compose.yml"],
         node["docker-compose.easytier.yml"],
+        moe["docker-compose.yml"],
         moe["docker-compose.easytier.yml"],
     )
     assert moe["moe.yml"]["public"]["host"] == "0.0.0.0"

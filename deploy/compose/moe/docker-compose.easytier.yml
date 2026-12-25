@@ -1,7 +1,9 @@
-# Optional EasyTier mesh overlay with zero host TUN or host-network intrusion.
-# Usage:
-#   docker compose -f docker-compose.yml -f docker-compose.easytier.yml config --quiet
-#   docker compose -f docker-compose.yml -f docker-compose.easytier.yml up -d
+name: moe
+
+# Standalone center stack with zero-host-TUN EasyTier mesh networking.
+# Usage (standalone single file, ready for 1Panel or direct Compose):
+#   docker compose -f docker-compose.easytier.yml config --quiet
+#   docker compose -f docker-compose.easytier.yml up -d
 #
 # EasyTier runs inside its own container network namespace on the `center` bridge
 # (never `network_mode: host`), so its TUN interface stays isolated inside this
@@ -44,9 +46,106 @@ services:
       - tcp://0.0.0.0:11010
 
   moe:
+    image: ghcr.io/hitokoto-osc/moe:2.2.0
     network_mode: "service:easytier"
-    networks: !reset null
-    ports: !reset null
-    depends_on:
-      - victoriametrics
-      - easytier
+    restart: unless-stopped
+    stop_grace_period: 60s
+    depends_on: [victoriametrics, easytier]
+    environment:
+      MOE_SECURITY__ORIGIN: ${MOE_SECURITY__ORIGIN:-${MOE_NEXT_SECURITY__ORIGIN:-${ADMIN_ORIGIN:?Configure the HTTPS admin origin}}}
+      MOE_SECURITY__ALLOWED_CIDR: ${MOE_SECURITY__ALLOWED_CIDR:-${MOE_NEXT_SECURITY__ALLOWED_CIDR:-${NODE_CIDR:?Set the private IPv4 network}}}
+    volumes:
+      - moe-data:/data
+      - ./moe.yml:/data/config.yml:ro
+      - ./private/moe:/run/identity:ro
+      - ./publication:/run/publication:ro
+      - ./entrypoint.sh:/etc/moe/entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/etc/moe/entrypoint.sh"]
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.122.0
+    networks: [center]
+    restart: unless-stopped
+    volumes:
+      - vm-data:/storage
+    command:
+      - -httpListenAddr=:8428
+      - -storageDataPath=/storage
+      - -retentionPeriod=${VM_RETENTION:-90d}
+
+  vmagent-infra:
+    image: victoriametrics/vmagent:v1.122.0
+    networks: [center]
+    restart: unless-stopped
+    depends_on: [victoriametrics]
+    volumes:
+      - ./vmagent-infra.yml:/etc/vmagent/scrape.yml:ro
+      - infra-queue:/queue
+    command:
+      - -httpListenAddr=127.0.0.1:8429
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -remoteWrite.url=http://victoriametrics:8428/api/v1/write
+      - -remoteWrite.tmpDataPath=/queue
+      - -remoteWrite.maxDiskUsagePerURL=1GiB
+
+  vmalert:
+    image: victoriametrics/vmalert:v1.122.0
+    networks: [center]
+    restart: unless-stopped
+    depends_on: [victoriametrics]
+    volumes:
+      - ../../vmalert/rules.yml:/etc/vmalert/rules.yml:ro
+    command:
+      - -httpListenAddr=127.0.0.1:8880
+      - -rule=/etc/vmalert/rules.yml
+      - -datasource.url=http://victoriametrics:8428
+      - -notifier.url=${ALERTMANAGER_URL:?Configure Alertmanager}
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    networks: [center]
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    restart: unless-stopped
+    depends_on: [victoriametrics]
+    environment:
+      GF_SERVER_HTTP_ADDR: 0.0.0.0
+      GF_SERVER_HTTP_PORT: "3000"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/grafana/admin-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      VM_READ_URL: http://victoriametrics:8428
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./private/grafana:/run/grafana:ro
+      - ../../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../grafana/dashboards:/var/lib/grafana/dashboards/hitokoto:ro
+
+  postgres:
+    profiles: [postgres]
+    image: postgres:17-trixie
+    restart: unless-stopped
+    networks: [center]
+    environment:
+      POSTGRES_USER: moe
+      POSTGRES_DB: moe
+      POSTGRES_PASSWORD_FILE: /run/pg/password
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./private/postgres:/run/pg:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "moe", "-d", "moe"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  center:
+    driver: bridge
+
+volumes:
+  moe-data:
+  vm-data:
+  infra-queue:
+  grafana-data:
+  pg-data:

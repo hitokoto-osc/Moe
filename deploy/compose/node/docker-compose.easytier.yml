@@ -1,17 +1,86 @@
-# Optional EasyTier pure-userspace overlay with zero TUN and zero privileges.
-# Usage:
-#   docker compose -f docker-compose.yml -f docker-compose.easytier.yml config --quiet
-#   docker compose -f docker-compose.yml -f docker-compose.easytier.yml up -d
+name: hitokoto-node
+
+# Standalone edge node stack with pure-userspace zero-TUN EasyTier mesh networking.
+# Usage (standalone single file, ready for 1Panel or direct Compose):
+#   docker compose -f docker-compose.easytier.yml config --quiet
+#   docker compose -f docker-compose.easytier.yml up -d
 #
-# EasyTier runs in `--no-tun --no-listener` mode on the isolated `edge` bridge
-# (no `/dev/net/tun`, no `NET_ADMIN`, no `privileged`, no `network_mode: host`,
-# no embedded Nginx), with `ET_PRIVATE_MODE=true`.
+# Only `hitokoto-api` and `easytier` attach to the `edge` bridge; `vmagent` and
+# optional `otel-collector` share `hitokoto-api`'s private loopback.
+# EasyTier runs in `--no-tun --no-listener` mode (no `/dev/net/tun`, no `NET_ADMIN`,
+# no `privileged`, no `network_mode: host`, no embedded Nginx), with `ET_PRIVATE_MODE=true`.
 # `-n` maps every port on `EASYTIER_SNAPSHOT_LOCAL_IP` to `EASYTIER_NODE_VIRTUAL_IP`
 # (e.g. 10.219.48.11), so `EASYTIER_SNAPSHOT_LOCAL_IP` MUST be a dedicated mTLS
-# `/snapshot` proxy upstream IP exposing ONLY TCP 9443 (never a Docker bridge
+# `/snapshot` proxy container IP exposing ONLY TCP 9443 (never a Docker bridge
 # gateway or multi-service host IP). Set `EASYTIER_NETWORK_NAME` and
 # `EASYTIER_NETWORK_SECRET` to match the center.
 services:
+  hitokoto-api:
+    image: docker.io/hitokoto/api:3.1.0-telemetry
+    networks: [edge]
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      HITOKOTO_API_NAME: ${HITOKOTO_SERVER_ID:?Set a unique server ID}
+      HITOKOTO_SERVER__HOSTS: 0.0.0.0
+      HITOKOTO_SERVER__PORT: "8000"
+      HITOKOTO_MANAGEMENT__ENABLED: "true"
+      HITOKOTO_MANAGEMENT__PORT: "9108"
+      # Preserve the image's reporting policy unless the operator overrides it.
+      HITOKOTO_SENTRY__ENABLED:
+      HITOKOTO_SENTRY__DSN:
+      HITOKOTO_SENTRY__SAMPLE_RATE:
+      HITOKOTO_SENTRY__ENVIRONMENT: ${HITOKOTO_SENTRY__ENVIRONMENT:-production}
+      HITOKOTO_TELEMETRY__EXPORTER: ${HITOKOTO_TELEMETRY__EXPORTER:-off}
+      HITOKOTO_TELEMETRY__SAMPLE_RATE: ${HITOKOTO_TELEMETRY__SAMPLE_RATE:-0.01}
+    volumes:
+      - api-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9108/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  vmagent:
+    image: victoriametrics/vmagent:v1.122.0
+    network_mode: "service:hitokoto-api"
+    restart: unless-stopped
+    depends_on:
+      hitokoto-api:
+        condition: service_healthy
+    volumes:
+      - ./vmagent.yml:/etc/vmagent/scrape.yml:ro
+      - ./write-relabel.yml:/etc/vmagent/write.yml:ro
+      - ./private:/run/identity:ro
+      - agent-queue:/queue
+    command:
+      - -httpListenAddr=127.0.0.1:8429
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -promscrape.noStaleMarkers
+      - -remoteWrite.url=${MOE_WRITE_URL:?Set the private HTTPS gateway URL}
+      - -remoteWrite.tlsCAFile=/run/identity/gateway-ca.pem
+      - -remoteWrite.tlsCertFile=/run/identity/node.crt
+      - -remoteWrite.tlsKeyFile=/run/identity/node.key
+      - -remoteWrite.forcePromProto
+      - -remoteWrite.relabelConfig=/etc/vmagent/write.yml
+      - -remoteWrite.maxRowsPerBlock=512
+      - -remoteWrite.tmpDataPath=/queue
+      - -remoteWrite.maxDiskUsagePerURL=2GiB
+
+  otel-collector:
+    profiles: [tracing]
+    image: otel/opentelemetry-collector-contrib:0.136.0
+    network_mode: "service:hitokoto-api"
+    restart: unless-stopped
+    environment:
+      OTLP_ENDPOINT: ${OTLP_ENDPOINT:-https://traces.example.invalid}
+    command: ["--config=/etc/otelcol/config.yml"]
+    volumes:
+      - ./otel-collector.yml:/etc/otelcol/config.yml:ro
+
   easytier:
     image: easytier/easytier:v2.7.2
     networks: [edge]
@@ -28,4 +97,12 @@ services:
       - -p
       - ${EASYTIER_CENTER_PEER:-udp://center.example.invalid:11010}
       - -n
-      - ${EASYTIER_SNAPSHOT_LOCAL_IP:-172.30.10.2}/32->${EASYTIER_NODE_VIRTUAL_IP:-10.219.48.11}/32
+      - ${EASYTIER_SNAPSHOT_LOCAL_IP:?Set the dedicated edge IP exposing only TCP 9443}/32->${EASYTIER_NODE_VIRTUAL_IP:-10.219.48.11}/32
+
+networks:
+  edge:
+    driver: bridge
+
+volumes:
+  api-data:
+  agent-queue:

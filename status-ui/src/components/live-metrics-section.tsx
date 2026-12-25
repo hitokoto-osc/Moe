@@ -41,6 +41,8 @@ import {
     formatInteger,
     formatMemoryMb,
     formatRelativeTime,
+    formatShanghaiClockShort,
+    formatShanghaiWindow,
     HITOKOTO_CATEGORY_LABELS,
 } from "@/lib/format";
 
@@ -118,15 +120,45 @@ export function LiveMetricsSection({
     );
     const categories = v1Data.status.hitokoto.category ?? [];
 
-    const fiveMinData = allReq.five_minutes_map.map((count, idx) => ({
-        slot: `${5 - idx}分前`,
-        requests: count,
-    }));
+    // hitokoto-api returns rolling buckets newest-first (index 0 = most recent window).
+    // Build chronological (oldest -> newest) series without mutating cached query arrays.
+    const anchorMs = v1Data.last_updated;
+    const hasAnchor = Number.isFinite(anchorMs) && anchorMs > 0;
 
-    const dayMapData = allReq.day_map.map((count, idx) => ({
-        hour: `${String(idx).padStart(2, "0")}:00`,
-        requests: count,
-    }));
+    const fiveMinLen = allReq.five_minutes_map.length;
+    const fiveMinData = Array.from({ length: fiveMinLen }, (_, pos) => {
+        const age = fiveMinLen - 1 - pos;
+        const startMs = anchorMs - (age + 1) * 60_000;
+        const endMs = anchorMs - age * 60_000;
+        return {
+            slot: hasAnchor
+                ? formatShanghaiWindow(startMs, endMs)
+                : age === 0
+                  ? "近 1 分钟"
+                  : `${age + 1}–${age} 分钟前`,
+            requests: allReq.five_minutes_map[age],
+        };
+    });
+
+    const dayMapLen = allReq.day_map.length;
+    const dayMapData = Array.from({ length: dayMapLen }, (_, pos) => {
+        const age = dayMapLen - 1 - pos;
+        const startMs = anchorMs - (age + 1) * 3_600_000;
+        const endMs = anchorMs - age * 3_600_000;
+        return {
+            hour: hasAnchor
+                ? formatShanghaiClockShort(endMs)
+                : age === 0
+                  ? "近1h"
+                  : `-${age + 1}h`,
+            rangeLabel: hasAnchor
+                ? formatShanghaiWindow(startMs, endMs)
+                : age === 0
+                  ? "近 1 小时"
+                  : `${age + 1}–${age} 小时前`,
+            requests: allReq.day_map[age],
+        };
+    });
 
     return (
         <section className="space-y-5" aria-label="实时状态">
@@ -215,7 +247,7 @@ export function LiveMetricsSection({
                                 {formatInteger(allReq.past_day)}
                             </div>
                             <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                                在线节点合计 {formatCompact(allReq.total)}
+                                在线节点累计 {formatCompact(allReq.total)}
                             </p>
                         </CardContent>
                     </Card>
@@ -426,7 +458,7 @@ export function LiveMetricsSection({
                                         dataKey="hour"
                                         tickLine={false}
                                         axisLine={false}
-                                        interval={3}
+                                        minTickGap={28}
                                         tick={{ fontSize: 11 }}
                                     />
                                     <YAxis
@@ -439,7 +471,21 @@ export function LiveMetricsSection({
                                     />
                                     <ChartTooltip
                                         content={
-                                            <ChartTooltipContent indicator="dot" />
+                                            <ChartTooltipContent
+                                                indicator="dot"
+                                                labelFormatter={(_, items) => {
+                                                    const payload = items?.[0]
+                                                        ?.payload as
+                                                        | {
+                                                              rangeLabel?: string;
+                                                          }
+                                                        | undefined;
+                                                    return (
+                                                        payload?.rangeLabel ??
+                                                        ""
+                                                    );
+                                                }}
+                                            />
                                         }
                                     />
                                     <Bar

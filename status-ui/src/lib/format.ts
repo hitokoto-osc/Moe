@@ -121,6 +121,37 @@ export function formatClockTime(timestampMs: number): string {
     });
 }
 
+const shanghaiClockShortFormatter = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+});
+
+const shanghaiDateTimeShortFormatter = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+});
+
+export function formatShanghaiClockShort(timestampMs: number): string {
+    return shanghaiClockShortFormatter.format(new Date(timestampMs));
+}
+
+export function formatShanghaiWindow(startMs: number, endMs: number): string {
+    const startFull = shanghaiDateTimeShortFormatter.format(new Date(startMs));
+    const endFull = shanghaiDateTimeShortFormatter.format(new Date(endMs));
+    const [startDate] = startFull.split(" ");
+    const [endDate, endClock] = endFull.split(" ");
+    if (startDate === endDate && endClock) {
+        return `${startFull} – ${endClock}`;
+    }
+    return `${startFull} – ${endFull}`;
+}
+
 export function formatBucketTick(fromSec: number, grain: Grain): string {
     const date = new Date(fromSec * 1000);
     if (grain === "month") {

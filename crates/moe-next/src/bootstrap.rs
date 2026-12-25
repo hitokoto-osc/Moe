@@ -29,7 +29,7 @@ async fn signal() -> std::io::Result<()> {
     tokio::signal::ctrl_c().await
 }
 pub async fn run(s: Settings, probe: Probe) -> StartupResult<()> {
-    let _log = logging::start()?;
+    let _log = logging::start(&s.logging)?;
     let gateway = http::Gateway::new(
         Secret::GatewayKey
             .read()?
@@ -42,7 +42,7 @@ pub async fn run(s: Settings, probe: Probe) -> StartupResult<()> {
     let internal = bind(s.internal.host, s.internal.port, Field::Internal).await?;
     let (read, write) = storage::open(&s.database).await.map_err(|_| {
         Field::Database
-            .problem("could not open or migrate database, check connectivity and permissions")
+            .problem("could not create the database directory, open or migrate the database, check connectivity and permissions")
     })?;
     let mut allowed = s.security.additional_cidrs;
     allowed.push(s.security.allowed_cidr);

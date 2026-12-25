@@ -31,6 +31,13 @@ fn options(url: &DatabaseUrl, max: u32) -> ConnectOptions {
     opts
 }
 pub async fn open(url: &DatabaseUrl) -> Result<(Reader, Writer)> {
+    if let Some(parent) = url.sqlite_file.as_deref().and_then(std::path::Path::parent)
+        && !parent.as_os_str().is_empty()
+    {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+    }
     let mut primary = options(url, 1);
     primary.map_sqlx_sqlite_opts(|o| {
         o.create_if_missing(true)

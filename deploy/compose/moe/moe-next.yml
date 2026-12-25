@@ -6,6 +6,12 @@ internal:
   port: 8081
   allow_non_loopback: true
 database: sqlite://moe.db
+logging:
+  level: info
+  format: text
+  stdout: true
+  file:
+    enabled: false
 tsdb:
   backend: victoria_metrics
   host: victoriametrics

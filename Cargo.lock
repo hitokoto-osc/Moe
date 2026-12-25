@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "entity"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "sea-orm",
  "serde",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "migration"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "entity",
  "sea-orm",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "moe-next"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "arc-swap",
  "axum",
@@ -3602,6 +3602,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-serde"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce3ac3b993e76bff41d19cde2460435c03546dccdbf77255452bacf9e768bba"
+dependencies = [
+ "serde",
+ "tracing-core",
+]
+
+[[package]]
 name = "tracing-subscriber"
 version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3611,12 +3621,15 @@ dependencies = [
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
+ "serde",
+ "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
+ "tracing-serde",
 ]
 
 [[package]]

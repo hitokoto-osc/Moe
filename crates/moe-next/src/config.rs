@@ -129,7 +129,10 @@ enum Driver {
 
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
-pub struct DatabaseUrl(zeroize::Zeroizing<String>);
+pub struct DatabaseUrl {
+    value: Zeroizing<String>,
+    pub(crate) sqlite_file: Option<PathBuf>,
+}
 impl TryFrom<String> for DatabaseUrl {
     type Error = Error;
     fn try_from(value: String) -> Result<Self> {
@@ -143,12 +146,27 @@ impl TryFrom<String> for DatabaseUrl {
         {
             return Err(Error::Invalid);
         }
-        Ok(Self(zeroize::Zeroizing::new(value)))
+        // Use the same URL parser as the driver so query strings and escaped
+        // filenames resolve identically when creating the parent directory.
+        let sqlite_file = if matches!(driver, Driver::Sqlite)
+            && !url.query_pairs().any(|(k, v)| k == "mode" && v == "memory")
+        {
+            let options = value
+                .parse::<sea_orm::sqlx::sqlite::SqliteConnectOptions>()
+                .map_err(|_| Error::Invalid)?;
+            Some(options.get_filename().to_owned())
+        } else {
+            None
+        };
+        Ok(Self {
+            value: Zeroizing::new(value),
+            sqlite_file,
+        })
     }
 }
 impl DatabaseUrl {
     pub(crate) fn expose(&self) -> &str {
-        &self.0
+        &self.value
     }
 }
 
@@ -158,6 +176,8 @@ pub struct Settings {
     #[serde(skip)]
     #[schemars(skip)]
     pub(crate) issuer: Option<crate::issuer::Authority>,
+    #[serde(default)]
+    pub(crate) logging: crate::logging::Settings,
     #[serde(default)]
     pub tsdb: crate::tsdb::Settings,
     pub public: Listener,
@@ -241,6 +261,7 @@ pub fn load() -> StartupResult<Settings> {
     if !allowed_internal_host(settings.internal.host, settings.internal.allow_non_loopback) {
         return Err(Field::InternalHost.invalid());
     }
+    settings.logging.validate()?;
     settings.issuer = crate::issuer::Authority::load()?;
     Ok(settings)
 }

@@ -10,6 +10,19 @@
     "internal": {
       "$ref": "#/$defs/InternalListener"
     },
+    "logging": {
+      "$ref": "#/$defs/Logging",
+      "default": {
+        "file": {
+          "dir": "log",
+          "enabled": true,
+          "max_files": 7
+        },
+        "format": "text",
+        "level": "info",
+        "stdout": true
+      }
+    },
     "public": {
       "$ref": "#/$defs/Listener"
     },
@@ -42,6 +55,34 @@
         "greptime_db"
       ]
     },
+    "FileSettings": {
+      "type": "object",
+      "properties": {
+        "dir": {
+          "type": "string",
+          "default": "log"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "max_files": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 7,
+          "maximum": 65535,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "Format": {
+      "type": "string",
+      "enum": [
+        "text",
+        "json"
+      ]
+    },
     "InternalListener": {
       "type": "object",
       "properties": {
@@ -66,6 +107,16 @@
         "port"
       ]
     },
+    "Level": {
+      "type": "string",
+      "enum": [
+        "trace",
+        "debug",
+        "info",
+        "warn",
+        "error"
+      ]
+    },
     "Listener": {
       "type": "object",
       "properties": {
@@ -85,6 +136,32 @@
         "host",
         "port"
       ]
+    },
+    "Logging": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/FileSettings",
+          "default": {
+            "dir": "log",
+            "enabled": true,
+            "max_files": 7
+          }
+        },
+        "format": {
+          "$ref": "#/$defs/Format",
+          "default": "text"
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "default": "info"
+        },
+        "stdout": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
     },
     "Security": {
       "type": "object",

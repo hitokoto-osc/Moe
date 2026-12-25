@@ -39,6 +39,31 @@ pub(crate) enum Field {
         message = "expected a readable YAML configuration file"
     )]
     File,
+    #[strum(serialize = "logging", message = "expected logging settings")]
+    Logging,
+    #[strum(
+        serialize = "logging.level",
+        message = "expected trace, debug, info, warn or error"
+    )]
+    LogLevel,
+    #[strum(serialize = "logging.format", message = "expected text or json")]
+    LogFormat,
+    #[strum(serialize = "logging.stdout", message = "expected true or false")]
+    LogStdout,
+    #[strum(serialize = "logging.file", message = "expected file logging settings")]
+    LogFile,
+    #[strum(serialize = "logging.file.enabled", message = "expected true or false")]
+    LogFileEnabled,
+    #[strum(
+        serialize = "logging.file.dir",
+        message = "expected a readable and writable log directory"
+    )]
+    LogDir,
+    #[strum(
+        serialize = "logging.file.max_files",
+        message = "expected a file count from 1 to 65535"
+    )]
+    LogMaxFiles,
     #[strum(
         serialize = "public",
         message = "expected a public listener with host and port"

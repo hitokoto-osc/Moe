@@ -7,6 +7,14 @@ internal:
   # Set to true only when an isolated container bridge must expose 0.0.0.0 to host loopback.
   # allow_non_loopback: true
 database: sqlite://moe.db
+logging:
+  level: info
+  format: text
+  stdout: true
+  file:
+    enabled: true
+    dir: log
+    max_files: 7
 tsdb:
   backend: victoria_metrics
   host: 127.0.0.1

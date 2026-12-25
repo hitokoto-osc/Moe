@@ -108,7 +108,7 @@ class Process(unittest.TestCase):
         tmp.write_text(json.dumps(payload))
         tmp.replace(self.dir / f"127.0.0.{peer}.json")
 
-    def start(self):
+    def start(self, **overrides):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_NEXT_")}
         env.update(MOE_NEXT_GATEWAY_KEY=self.key, MOE_NEXT_PUBLIC__PORT=str(self.public),
                    MOE_NEXT_INTERNAL__PORT=str(self.control),
@@ -119,6 +119,7 @@ class Process(unittest.TestCase):
             env["MOE_NEXT_SECURITY__ALLOWED_CIDR"] = "127.0.0.1/32"
         if self.postgres:
             env["MOE_NEXT_DATABASE"] = self.database
+        env.update(overrides)
         program = "examples/fixture" if self.fixture else "moe-next"
         self.proc = subprocess.Popen([BIN / (program + EXE)], cwd=self.dir, env=env,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -144,6 +145,7 @@ class Process(unittest.TestCase):
         out, err = self.proc.communicate(timeout=15)
         if self.key.encode() in out + err or b"PRIVATE KEY" in out + err:
             self.fail("credential in process output")
+        return out, err
 
     def sql(self, statement):
         if self.postgres:
@@ -220,6 +222,50 @@ class Process(unittest.TestCase):
 
     def manual(self, **fields):
         return dict(self.enrollment(**fields), auth_fp=self.fp)
+
+
+class Logging(Process):
+    ready = b"public and internal listeners ready"
+
+    def start(self, **overrides):
+        overrides.setdefault("MOE_NEXT_LOGGING__FILE__ENABLED", "false")
+        super().start(**overrides)
+
+    def test_stdout_and_filter(self):
+        out, err = self.stop()
+        self.assertTrue(self.ready in out)
+        self.assertFalse(err)
+        self.assertFalse((self.dir / "log").exists())
+        self.start(MOE_NEXT_LOGGING__LEVEL="warn")
+        out, _ = self.stop()
+        self.assertFalse(self.ready in out)
+        self.start(MOE_NEXT_LOGGING__FORMAT="json")
+        out, _ = self.stop()
+        self.assertTrue(any(json.loads(line)["fields"]["message"].encode() == self.ready
+                            for line in out.splitlines()))
+
+    def test_file_only_creates_directory_before_rotation(self):
+        self.stop()
+        directory = self.dir / "nested" / "events"
+        self.start(MOE_NEXT_LOGGING__STDOUT="false", MOE_NEXT_LOGGING__FILE__ENABLED="true",
+                   MOE_NEXT_LOGGING__FILE__DIR="nested/events", MOE_NEXT_LOGGING__FILE__MAX_FILES="2")
+        for _ in range(100):
+            if any(self.ready in file.read_bytes() for file in directory.glob("moe-next.log.*")):
+                break
+            time.sleep(.02)
+        else:
+            self.fail("no startup event in the daily log")
+        out, err = self.stop()
+        self.assertFalse(out)
+        self.assertFalse(b"Error reading the log directory/files" in err)
+        self.assertFalse(err)
+
+    def test_sqlite_creates_decoded_parent(self):
+        if self.postgres:
+            self.skipTest("SQLite path handling")
+        self.stop()
+        self.start(MOE_NEXT_DATABASE="sqlite://state/new%20folder/moe.db?mode=rwc")
+        self.assertTrue((self.dir / "state" / "new folder" / "moe.db").is_file())
 
 
 class Registry(Process):
@@ -525,6 +571,22 @@ class Startup(Certificates, unittest.TestCase):
             self.check(field, **{field: "https://redaction-marker.invalid/path"})
         self.check("MOE_NEXT_INTERNAL__HOST", MOE_NEXT_INTERNAL__HOST="0.0.0.0")
         self.check(MOE_NEXT_INTERNAL__HOST="0.0.0.0", MOE_NEXT_INTERNAL__ALLOW_NON_LOOPBACK="true")
+
+    def test_logging_diagnostics_and_side_effects(self):
+        self.check("logging.level", config=self.sample.replace("level: info", "level: redaction-marker"))
+        for field in ("LEVEL", "FORMAT", "STDOUT", "FILE__ENABLED", "FILE__MAX_FILES"):
+            key = "MOE_NEXT_LOGGING__" + field
+            self.check(key, **{key: "redaction-marker"})
+        self.check("MOE_NEXT_LOGGING__FILE__MAX_FILES", MOE_NEXT_LOGGING__FILE__MAX_FILES="0")
+        self.check("MOE_NEXT_LOGGING__FILE__DIR", MOE_NEXT_LOGGING__FILE__DIR="")
+        self.check(MOE_NEXT_LOGGING__FILE__DIR="missing/log", MOE_NEXT_DATABASE="sqlite://missing/db")
+        self.assertFalse((self.dir / "missing").exists())
+        (self.dir / "redaction-marker").touch()
+        self.check("MOE_NEXT_LOGGING__FILE__DIR", launch=True,
+                   MOE_NEXT_LOGGING__FILE__DIR="redaction-marker/log")
+        self.check("MOE_NEXT_DATABASE", launch=True, MOE_NEXT_DATABASE="sqlite://redaction-marker/db",
+                   MOE_NEXT_GATEWAY_KEY=secrets.token_hex(32), MOE_NEXT_PUBLIC__PORT=str(port()),
+                   MOE_NEXT_INTERNAL__PORT=str(port()))
 
     def test_startup_credentials(self):
         self.check("MOE_NEXT_GATEWAY_KEY", launch=True)

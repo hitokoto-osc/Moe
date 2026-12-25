@@ -1,4 +1,4 @@
-# Deploy Moe Next 2.1.1 and Hitokoto API 3.1.0
+# Deploy Moe Next 2.1.2 and Hitokoto API 3.1.0
 
 Use the [center stack](../deploy/compose/moe/) on a dedicated Linux host
 and one [node stack](../deploy/compose/node/) per independent API instance.
@@ -139,9 +139,32 @@ and client identity together. On failure, check stderr for the field
 or override name and expected format. Invalid YAML and unknown keys get a
 generic diagnostic to avoid exposing input.
 
+### Service logs and writable directories
+
+The center Compose example sends Moe tracing events to stdout only.
+Use `docker compose logs -f moe-next` or the container log viewer in
+1Panel. Startup diagnostics still go to stderr. For existing configurations
+without a `logging` section, Moe keeps daily files and also enables stdout.
+
+| Setting | Environment override | Default and accepted values |
+| --- | --- | --- |
+| `logging.level` | `MOE_NEXT_LOGGING__LEVEL` | `info`. Choose `trace`, `debug`, `info`, `warn` or `error` |
+| `logging.format` | `MOE_NEXT_LOGGING__FORMAT` | `text` or `json`, default `text` |
+| `logging.stdout` | `MOE_NEXT_LOGGING__STDOUT` | `true` or `false`, default `true` |
+| `logging.file.enabled` | `MOE_NEXT_LOGGING__FILE__ENABLED` | `true` by default, `false` in Compose |
+| `logging.file.dir` | `MOE_NEXT_LOGGING__FILE__DIR` | `log` relative to the working directory, or an absolute path |
+| `logging.file.max_files` | `MOE_NEXT_LOGGING__FILE__MAX_FILES` | `7` daily files including the current one, range 1–65535 |
+
+Both outputs share the level and format. To enable persistent logs in the
+center stack, set `logging.file.enabled` to `true` in `moe-next.yml`.
+The default directory is then `/data/log` on the data volume. Moe creates
+missing directories for enabled file logs and for writable SQLite files
+before opening them. The container user needs permission to create and
+write those directories. `--check-config` does not create them.
+
 ### Optional node signing with a dedicated intermediate CA
 
-The 2.1.1 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
+The 2.1.2 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
 and the one-time issuance modal in `/admin/ui/`. Leave `MOE_NEXT_ISSUER_CA_PEM`
 unset for manual operation. This signing key is independent of the probe
 client identity and the gateway key. Those credentials are still required.

@@ -188,7 +188,7 @@ write those directories. `--check-config` does not create them.
 
 ### Optional node signing with a dedicated intermediate CA
 
-The 2.1.2 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
+The 2.2.0 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
 and the one-time issuance modal in `/admin/ui/`. Leave `MOE_ISSUER_CA_PEM`
 unset for manual operation. This signing key is independent of the probe
 client identity and the gateway key. Those credentials are still required.

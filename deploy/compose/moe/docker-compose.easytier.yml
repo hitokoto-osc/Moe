@@ -89,7 +89,7 @@ services:
       - -remoteWrite.maxDiskUsagePerURL=1GiB
 
   vmalert:
-    image: victoriametrics/vmalert:v1.122.0
+    image: victoriametrics/vmalert:v1.159.0
     networks: [center]
     restart: unless-stopped
     depends_on: [victoriametrics]

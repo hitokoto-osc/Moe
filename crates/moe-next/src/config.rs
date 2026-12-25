@@ -25,9 +25,14 @@ pub enum Secret {
     GatewayKey,
     #[strum(
         serialize = "MOE_NEXT_PROBE_PEM",
-        message = "expected a PEM certificate chain and matching private key paired with security.probe_ca"
+        message = "expected a PEM certificate chain and matching private key paired with MOE_NEXT_PROBE_CA_PEM or security.probe_ca"
     )]
     ProbePem,
+    #[strum(
+        serialize = "MOE_NEXT_PROBE_CA_PEM",
+        message = "expected a PEM bundle of trusted snapshot CA certificates"
+    )]
+    ProbeCaPem,
     #[strum(
         serialize = "MOE_NEXT_ISSUER_CA_PEM",
         message = "expected a valid intermediate CA chain and one matching PKCS#8 private key"
@@ -40,14 +45,32 @@ impl Secret {
         let Some(raw) = std::env::var_os(key) else {
             return Ok(None);
         };
-        let value = Zeroizing::new(raw.into_string().map_err(|_| self.invalid())?);
+        let value = env_value(raw).ok_or_else(|| self.invalid())?;
         Ok(Some(match self {
             Self::GatewayKey => value,
-            Self::ProbePem | Self::IssuerCaPem => {
+            Self::ProbeCaPem if value.is_empty() => return Ok(None),
+            Self::ProbePem | Self::ProbeCaPem | Self::IssuerCaPem => {
                 normalize_pem(value).ok_or_else(|| self.invalid())?
             }
         }))
     }
+}
+
+// Some env_file readers preserve the delimiters. Remove at most one matched
+// pair in place, before decoding PEM, without copying the enclosed credential.
+fn env_value(raw: std::ffi::OsString) -> Option<Zeroizing<String>> {
+    let mut value = Zeroizing::new(raw.into_string().ok()?);
+    let start = value.len() - value.trim_start().len();
+    let trimmed = value.trim();
+    let quotes = match trimmed.as_bytes() {
+        [b'"', .., b'"'] | [b'\'', .., b'\''] => 1,
+        [b'"' | b'\'', ..] | [.., b'"' | b'\''] => return None,
+        _ => 0,
+    };
+    let end = start + trimmed.len() - quotes;
+    value.truncate(end);
+    value.drain(..start + quotes);
+    Some(value)
 }
 
 pub(crate) const PEM_BEGIN: &str = "-----BEGIN ";
@@ -193,15 +216,15 @@ pub fn load() -> StartupResult<Settings> {
         if key.parse::<Secret>().is_ok() {
             continue;
         }
-        let value = value.into_string().map_err(|_| {
+        let mut value = env_value(value).ok_or_else(|| {
             suffix
                 .to_ascii_lowercase()
                 .replace("__", ".")
                 .parse::<Field>()
                 .unwrap_or(Field::File)
-                .problem("expected a UTF-8 environment value")
+                .problem("expected a UTF-8 environment value with balanced outer quotes")
         })?;
-        env.insert(key, value);
+        env.insert(key, std::mem::take(&mut *value));
     }
     let source = Config::builder()
         .add_source(File::with_name("config.yml"))
@@ -224,9 +247,7 @@ pub fn load() -> StartupResult<Settings> {
 /// Template checks may omit runtime credentials. Validate any that are supplied.
 pub fn check() -> StartupResult<()> {
     let settings = load()?;
-    if let Some(pem) = Secret::ProbePem.read()? {
-        crate::Probe::with_identity(&settings.security, &pem)?;
-    }
+    crate::Probe::check_config(&settings.security)?;
     if let Some(raw) = Secret::GatewayKey.read()? {
         crate::http::Gateway::new(
             raw,
@@ -244,10 +265,29 @@ pub fn schema() -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Secret, Settings, StartupError, allowed_internal_host, normalize_pem};
+    use super::{Secret, Settings, StartupError, allowed_internal_host, env_value, normalize_pem};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::net::IpAddr;
     use zeroize::Zeroizing;
+
+    #[test]
+    fn env_delimiters_are_trimmed_once_without_unescaping_contents() {
+        for (input, expected) in [
+            ("  unquoted\t", "unquoted"),
+            ("  'quoted' \n", "quoted"),
+            ("\" 'nested' \"", " 'nested' "),
+            ("\"'nested'\"", "'nested'"),
+            ("'a\"b'", "a\"b"),
+            ("\"\"", ""),
+            (" \t ", ""),
+            ("　'配置'　", "配置"),
+        ] {
+            assert_eq!(env_value(input.into()).unwrap().as_str(), expected);
+        }
+        for input in ["\"", "'", "'partial", "partial\"", "'mixed\""] {
+            assert!(env_value(input.into()).is_none());
+        }
+    }
 
     #[test]
     fn pem_transport_preserves_multiline_and_expands_only_single_line_separators() {
@@ -297,7 +337,12 @@ mod tests {
 
     #[test]
     fn secret_diagnostics_only_contain_the_static_name_and_hint() {
-        for secret in [Secret::GatewayKey, Secret::ProbePem, Secret::IssuerCaPem] {
+        for secret in [
+            Secret::GatewayKey,
+            Secret::ProbePem,
+            Secret::ProbeCaPem,
+            Secret::IssuerCaPem,
+        ] {
             let name: &'static str = secret.into();
             assert!(
                 secret

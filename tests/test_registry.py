@@ -502,6 +502,7 @@ class Startup(Certificates, unittest.TestCase):
                        self.issuer.splitlines()[-2], base64.b64encode(self.issuer.encode()).decode()[:40]):
             self.assertFalse(marker.encode() in output)
         for value in overrides.values():
+            value = value.strip().strip("'\"")
             if len(value) >= 16:
                 self.assertFalse(value.encode() in output)
         if field is None:
@@ -543,6 +544,42 @@ class Startup(Certificates, unittest.TestCase):
                        base64.b64encode(self.issuer.encode()).decode()):
             self.check(MOE_NEXT_PROBE_PEM=bundle, MOE_NEXT_SECURITY__PROBE_CA="ca.pem",
                        MOE_NEXT_ISSUER_CA_PEM=bundle)
+
+    def test_inline_ca_precedes_missing_file(self):
+        sample = self.sample.replace("# probe_ca: /run/identity/ca.pem",
+                                     "probe_ca: /run/identity/snapshot-ca.pem")
+        self.check("security.probe_ca", config=sample, MOE_NEXT_PROBE_PEM=self.issuer)
+        for ca in (self.chain, self.chain.replace("\n", r"\n"), self.chain.replace("\n", r"\r\n"),
+                   base64.b64encode(self.chain.encode()).decode()):
+            self.check(config=sample, MOE_NEXT_PROBE_CA_PEM=ca, MOE_NEXT_PROBE_PEM=self.issuer)
+        # Normal startup must reach the gateway check without opening the missing file.
+        self.check("MOE_NEXT_GATEWAY_KEY", config=sample, launch=True,
+                   MOE_NEXT_PROBE_CA_PEM=self.chain, MOE_NEXT_PROBE_PEM=self.issuer)
+        self.check("MOE_NEXT_PROBE_PEM", launch=True, MOE_NEXT_PROBE_CA_PEM=self.chain)
+        self.check(MOE_NEXT_PROBE_CA_PEM=self.chain)
+        for empty in ("", "  ", '""'):
+            self.check(MOE_NEXT_PROBE_CA_PEM=empty, MOE_NEXT_SECURITY__PROBE_CA="ca.pem",
+                       MOE_NEXT_PROBE_PEM=self.issuer)
+
+    def test_invalid_inline_ca_never_falls_back_to_file(self):
+        for bad in ("redaction-marker!", r"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----",
+                    base64.b64encode(b"redaction-marker").decode(), self.issuer):
+            self.check("MOE_NEXT_PROBE_CA_PEM", MOE_NEXT_PROBE_CA_PEM=bad)
+            self.check("MOE_NEXT_PROBE_CA_PEM", launch=True, MOE_NEXT_PROBE_CA_PEM=bad,
+                       MOE_NEXT_SECURITY__PROBE_CA="ca.pem", MOE_NEXT_PROBE_PEM=self.issuer)
+
+    def test_env_quoting(self):
+        values = dict(MOE_NEXT_PROBE_CA_PEM=base64.b64encode(self.chain.encode()).decode(),
+                      MOE_NEXT_GATEWAY_KEY=secrets.token_hex(32), MOE_NEXT_ISSUER_CA_PEM=self.issuer,
+                      MOE_NEXT_PROBE_PEM=self.issuer.replace("\n", r"\n"), MOE_NEXT_SECURITY__ORIGIN=ORIGIN,
+                      MOE_NEXT_DATABASE="sqlite://moe.db", MOE_NEXT_PUBLIC__PORT="8080")
+        for quote in ('"', "'"):
+            self.check(**{k: f"  {quote}{v}{quote}  " for k, v in values.items()})
+        for name, value in values.items():
+            self.check(name, **(values | {name: '"' + value}))
+            self.check(name, **(values | {name: value + "'"}))
+        self.check("MOE_NEXT_GATEWAY_KEY", MOE_NEXT_GATEWAY_KEY='"redaction-marker"')
+        self.check("MOE_NEXT_SECURITY__ORIGIN", MOE_NEXT_SECURITY__ORIGIN=f"""'"{ORIGIN}"'""")
 
     def test_bad_pem_fails_closed(self):
         wrong_key = ec.generate_private_key(ec.SECP256R1()).private_bytes(

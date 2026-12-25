@@ -92,7 +92,7 @@ pub(crate) enum Field {
     AdditionalCidrs,
     #[strum(
         serialize = "security.probe_ca",
-        message = "expected a readable PEM CA certificate file paired with MOE_NEXT_PROBE_PEM"
+        message = "expected a readable CA certificate file or MOE_NEXT_PROBE_CA_PEM paired with MOE_NEXT_PROBE_PEM"
     )]
     ProbeCa,
     #[strum(

@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "entity"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "sea-orm",
  "serde",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "migration"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "entity",
  "moe-env",
@@ -1816,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "moe"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "arc-swap",
  "axum",
@@ -1865,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "moe-env"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "zeroize",
 ]

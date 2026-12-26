@@ -3,7 +3,7 @@ name: moe
 # All center services share an isolated bridge. External Nginx handles ingress, TLS and route policies.
 services:
   moe:
-    image: ghcr.io/hitokoto-osc/moe:2.2.0
+    image: ghcr.io/hitokoto-osc/moe:2.3.0
     networks:
       center:
         aliases: [moe-next]

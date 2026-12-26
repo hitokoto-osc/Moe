@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
     Activity,
     AlertTriangle,
@@ -32,6 +32,7 @@ import {
     formatAbsoluteTime,
     formatInteger,
     formatRelativeTime,
+    getEdgePushApproveBlocker,
     getNodeActions,
     isPreflightFresh,
     MODE_LABELS,
@@ -97,7 +98,15 @@ function MonoCopyField({
     );
 }
 
-function LivenessIndicator({ node }: { node: NodeRow }) {
+function LivenessIndicator({
+    node,
+    nowSec,
+    approveBlocker,
+}: {
+    node: NodeRow;
+    nowSec: number;
+    approveBlocker: string | null;
+}) {
     if (node.state === Status.Retired) {
         return (
             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -120,18 +129,26 @@ function LivenessIndicator({ node }: { node: NodeRow }) {
     }
     if (isEdgePush) {
         if (node.state === Status.Pending && node.preflight) {
-            const fresh = isPreflightFresh(node.preflight.seen_at);
+            const ready = approveBlocker === null;
+            const fresh = isPreflightFresh(node.preflight.seen_at, nowSec);
+            const label = ready
+                ? "预检就绪"
+                : node.preflight.pending_import
+                  ? "历史导入中"
+                  : !fresh
+                    ? "预检过期"
+                    : "预检未通过";
             return (
                 <span
                     className={cn(
                         "inline-flex items-center gap-1.5 text-xs font-medium",
-                        fresh
+                        ready
                             ? "text-[var(--status-active-fg)]"
                             : "text-[var(--status-pending-fg)]",
                     )}
                 >
                     <Send className="size-3.5" />
-                    {fresh ? "预检就绪" : "预检过期"}
+                    {label}
                 </span>
             );
         }
@@ -182,6 +199,7 @@ export function NodeRowItem({
     onIssueToken: (node: NodeRow) => void;
 }) {
     const [open, setOpen] = useState(false);
+    const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
     const statusStyle = STATUS_STYLES[node.state];
     const isEdgePush = node.mode === Mode.EdgePush;
     const nodeActions = getNodeActions(node);
@@ -193,9 +211,22 @@ export function NodeRowItem({
     const showIssueToken =
         canWrite && isEdgePush && node.state !== Status.Retired;
     const preflight = node.preflight;
+
+    useEffect(() => {
+        if (!isEdgePush || node.state !== Status.Pending || !preflight) {
+            return;
+        }
+        setNowSec(Math.floor(Date.now() / 1000));
+        const timer = window.setInterval(() => {
+            setNowSec(Math.floor(Date.now() / 1000));
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [isEdgePush, node.state, preflight]);
+
     const preflightFresh = preflight
-        ? isPreflightFresh(preflight.seen_at)
+        ? isPreflightFresh(preflight.seen_at, nowSec)
         : false;
+    const approveBlocker = getEdgePushApproveBlocker(node, nowSec);
 
     return (
         <Collapsible open={open} onOpenChange={setOpen} className="border-t">
@@ -260,7 +291,11 @@ export function NodeRowItem({
                     </div>
 
                     <div className="hidden w-28 shrink-0 sm:block">
-                        <LivenessIndicator node={node} />
+                        <LivenessIndicator
+                            node={node}
+                            nowSec={nowSec}
+                            approveBlocker={approveBlocker}
+                        />
                         <div className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
                             {node.version ? `v${node.version}` : "—"}
                         </div>
@@ -312,29 +347,39 @@ export function NodeRowItem({
                                                 {preflight ? (
                                                     <Badge
                                                         variant={
-                                                            preflightFresh &&
-                                                            !preflight.pending_import
+                                                            approveBlocker ===
+                                                            null
                                                                 ? "outline"
                                                                 : "destructive"
                                                         }
                                                         className={cn(
                                                             "gap-1 text-[11px]",
-                                                            preflightFresh &&
-                                                                !preflight.pending_import &&
+                                                            approveBlocker ===
+                                                                null &&
                                                                 "border-transparent bg-[var(--status-active-bg)] text-[var(--status-active-fg)]",
                                                         )}
                                                     >
-                                                        {preflightFresh &&
-                                                        !preflight.pending_import ? (
+                                                        {approveBlocker ===
+                                                        null ? (
                                                             <CheckCircle2 className="size-3" />
                                                         ) : (
                                                             <AlertTriangle className="size-3" />
                                                         )}
                                                         {preflight.pending_import
                                                             ? "历史导入未完成"
-                                                            : preflightFresh
-                                                              ? `30s 内新鲜（${formatRelativeTime(preflight.seen_at)}）· 可审批`
-                                                              : `预检已过期（${formatRelativeTime(preflight.seen_at)}）`}
+                                                            : preflight.lifetime_all ==
+                                                                null
+                                                              ? "待首次落盘"
+                                                              : preflight.server_id !==
+                                                                  node.server_id
+                                                                ? "服务 ID 不一致"
+                                                                : node.instance_id &&
+                                                                    node.instance_id !==
+                                                                        preflight.instance_id
+                                                                  ? "实例 ID 不一致"
+                                                                  : preflightFresh
+                                                                    ? `30s 内新鲜（${formatRelativeTime(preflight.seen_at, nowSec)}）· 可审批`
+                                                                    : `预检已过期（${formatRelativeTime(preflight.seen_at, nowSec)}）`}
                                                     </Badge>
                                                 ) : (
                                                     <Badge
@@ -609,7 +654,12 @@ export function NodeRowItem({
                                                             Action.Approve ||
                                                         action ===
                                                             Action.Resume;
-                                                    return (
+                                                    const blockedReason =
+                                                        action ===
+                                                        Action.Approve
+                                                            ? approveBlocker
+                                                            : null;
+                                                    const button = (
                                                         <Button
                                                             key={action}
                                                             type="button"
@@ -621,12 +671,26 @@ export function NodeRowItem({
                                                                       ? "destructive"
                                                                       : "outline"
                                                             }
-                                                            onClick={() =>
+                                                            disabled={
+                                                                blockedReason !==
+                                                                null
+                                                            }
+                                                            title={
+                                                                blockedReason ??
+                                                                undefined
+                                                            }
+                                                            onClick={() => {
+                                                                if (
+                                                                    blockedReason !==
+                                                                    null
+                                                                ) {
+                                                                    return;
+                                                                }
                                                                 onAction(
                                                                     node,
                                                                     action,
-                                                                )
-                                                            }
+                                                                );
+                                                            }}
                                                         >
                                                             {
                                                                 ACTION_TITLES[
@@ -635,6 +699,27 @@ export function NodeRowItem({
                                                             }
                                                         </Button>
                                                     );
+                                                    if (blockedReason) {
+                                                        return (
+                                                            <Tooltip
+                                                                key={action}
+                                                            >
+                                                                <TooltipTrigger
+                                                                    asChild
+                                                                >
+                                                                    <span className="inline-flex">
+                                                                        {button}
+                                                                    </span>
+                                                                </TooltipTrigger>
+                                                                <TooltipContent>
+                                                                    {
+                                                                        blockedReason
+                                                                    }
+                                                                </TooltipContent>
+                                                            </Tooltip>
+                                                        );
+                                                    }
+                                                    return button;
                                                 })}
                                             </div>
                                         </>

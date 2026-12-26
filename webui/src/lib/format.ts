@@ -120,6 +120,35 @@ export function isPreflightFresh(
     return age >= -5 && age <= PREFLIGHT_FRESH_SECONDS;
 }
 
+export function getEdgePushApproveBlocker(
+    node: NodeRow,
+    nowSec: number = Math.floor(Date.now() / 1000),
+): string | null {
+    if (node.mode !== Mode.EdgePush || node.state !== Status.Pending) {
+        return null;
+    }
+    const preflight = node.preflight;
+    if (!preflight) {
+        return "尚未收到节点首包预检，请先签发推送令牌并在节点启动推送";
+    }
+    if (preflight.pending_import) {
+        return "节点历史导入尚未完成（pending_import=true），导入完成后方可批准接入";
+    }
+    if (preflight.lifetime_all == null) {
+        return "首包预检尚未包含累计总计（lifetime_all），请等待节点完成首次落盘";
+    }
+    if (preflight.server_id !== node.server_id) {
+        return `预检服务 ID（${preflight.server_id}）与已注册服务 ID（${node.server_id}）不一致`;
+    }
+    if (node.instance_id && node.instance_id !== preflight.instance_id) {
+        return "预检实例 ID 与节点已登记的实例 ID 不一致";
+    }
+    if (!isPreflightFresh(preflight.seen_at, nowSec)) {
+        return "首包预检已超过 30 秒，请等待节点推送最新预检快照并刷新后再审批";
+    }
+    return null;
+}
+
 const integerFormatter = new Intl.NumberFormat("zh-CN");
 
 export function formatInteger(value: number): string {
@@ -140,9 +169,10 @@ export function formatAbsoluteTime(
 
 export function formatRelativeTime(
     unixSeconds: number | null | undefined,
+    nowSec: number = Date.now() / 1000,
 ): string {
     if (!unixSeconds) return "暂无记录";
-    const diffSec = Math.round(unixSeconds - Date.now() / 1000);
+    const diffSec = Math.round(unixSeconds - nowSec);
     const abs = Math.abs(diffSec);
     if (abs < 60) return rtf.format(diffSec, "second");
     if (abs < 3600) return rtf.format(Math.round(diffSec / 60), "minute");

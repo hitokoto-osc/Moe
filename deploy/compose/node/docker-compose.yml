@@ -43,7 +43,7 @@ services:
     restart: unless-stopped
     depends_on:
       hitokoto-api:
-        condition: service_healthy
+        condition: service_started
     volumes:
       - ./vmagent.yml:/etc/vmagent/scrape.yml:ro
       - ./write-relabel.yml:/etc/vmagent/write.yml:ro

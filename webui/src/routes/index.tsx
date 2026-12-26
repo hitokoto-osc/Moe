@@ -57,7 +57,11 @@ import {
     watermarksQueryOptions,
     type NodeRow,
 } from "@/lib/api";
-import { formatClockTime, STATUS_LABELS } from "@/lib/format";
+import {
+    formatClockTime,
+    getEdgePushApproveBlocker,
+    STATUS_LABELS,
+} from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({ component: Dashboard });
@@ -110,6 +114,27 @@ function Dashboard() {
         watermarksQuery.isFetching ||
         gapsQuery.isFetching ||
         targetsQuery.isFetching;
+
+    const liveSelection = useMemo<Selection | undefined>(() => {
+        if (!selection) return undefined;
+        if (!selection.node) return selection;
+        const latest = nodes.find((n) => n.node_id === selection.node?.node_id);
+        return latest ? { ...selection, node: latest } : selection;
+    }, [nodes, selection]);
+
+    const liveIssueTarget = useMemo(() => {
+        if (!issueTarget) return undefined;
+        return (
+            nodes.find((n) => n.node_id === issueTarget.node_id) ?? issueTarget
+        );
+    }, [issueTarget, nodes]);
+
+    const liveTokenTarget = useMemo(() => {
+        if (!tokenTarget) return undefined;
+        return (
+            nodes.find((n) => n.node_id === tokenTarget.node_id) ?? tokenTarget
+        );
+    }, [nodes, tokenTarget]);
 
     const filtered = useMemo(() => {
         const needle = query.trim().toLowerCase();
@@ -362,12 +387,21 @@ function Dashboard() {
                                                 node={node}
                                                 canWrite={canWrite}
                                                 canIssueCert={canIssueCert}
-                                                onAction={(target, action) =>
+                                                onAction={(target, action) => {
+                                                    if (
+                                                        action ===
+                                                            Action.Approve &&
+                                                        getEdgePushApproveBlocker(
+                                                            target,
+                                                        ) !== null
+                                                    ) {
+                                                        return;
+                                                    }
                                                     setSelection({
                                                         node: target,
                                                         action,
-                                                    })
-                                                }
+                                                    });
+                                                }}
                                                 onIssueCert={setIssueTarget}
                                                 onIssueToken={setTokenTarget}
                                             />
@@ -419,26 +453,26 @@ function Dashboard() {
                 </div>
             </main>
 
-            {selection && user && (
+            {liveSelection && user && (
                 <NodeMutationDialog
-                    selection={selection}
+                    selection={liveSelection}
                     caIssuerEnabled={user.ca_issuer_enabled}
                     csrf={user.csrf_token}
                     onClose={() => setSelection(undefined)}
                 />
             )}
 
-            {issueTarget && user && canIssueCert && (
+            {liveIssueTarget && user && canIssueCert && (
                 <NodeCertificateIssueDialog
-                    node={issueTarget}
+                    node={liveIssueTarget}
                     csrf={user.csrf_token}
                     onClose={() => setIssueTarget(undefined)}
                 />
             )}
 
-            {tokenTarget && user && canWrite && (
+            {liveTokenTarget && user && canWrite && (
                 <NodeTokenIssueDialog
-                    node={tokenTarget}
+                    node={liveTokenTarget}
                     csrf={user.csrf_token}
                     onClose={() => setTokenTarget(undefined)}
                 />

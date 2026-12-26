@@ -452,14 +452,28 @@ by default; OTLP tracing stays off until explicitly enabled.
    if you want to disable error reporting. Set `HITOKOTO_SERVER_ID` (must match
    the registered server ID) and `MOE_PUSH_URL` (e.g.
    `https://ingest.example.org` for CDN push or `http://10.24.0.5:8082` for LAN
-   push). Save the issued token into `private/moe.token` with `chmod 600` (no
-   trailing whitespace required, single line):
+   push). Keep the plaintext token out of `.env`.
+4. Provision `./private/moe.token` with ownership **`10001:10001`** (`private/`
+   mode `0750`, `private/moe.token` mode `0600`): `hitokoto-api` runs as
+   non-root **`USER 10001:10001`** and `vmagent` runs as `0:0` by default, so
+   owning the directory and token file as `10001:10001` ensures **both**
+   containers can traverse `./private` and read `/run/identity/moe.token` while
+   blocking unrelated host users (never leave `./private` as `root:root 0700`
+   or `hitokoto-api` will fail with `EACCES`). Use atomic replacement with the
+   same ownership during rotation:
 
 ```sh
-umask 077
-mkdir -p private
-printf '%s\n' '<one-time-token-from-admin-ui>' > private/moe.token
-chmod 600 private/moe.token
+# Initial installation (run as root or with sudo)
+install -d -o 10001 -g 10001 -m 0750 private
+printf '%s\n' '<one-time-token-from-admin-ui>' | \
+  install -o 10001 -g 10001 -m 0600 /dev/stdin private/moe.token.tmp
+mv -f private/moe.token.tmp private/moe.token
+
+# During 300s zero-downtime token rotation (preserves 10001:10001 ownership)
+printf '%s\n' '<new-one-time-token>' | \
+  install -o 10001 -g 10001 -m 0600 /dev/stdin private/moe.token.tmp
+mv -f private/moe.token.tmp private/moe.token
+
 docker compose config --quiet
 docker compose pull
 docker compose up -d
@@ -493,13 +507,25 @@ Click **Approve** once verified. Moe binds the node's `instance_id` directly
 from the fresh preflight, switches the node to `Active`, and begins accepting
 both snapshots and `vmagent` Prometheus Remote Write series immediately.
 
-The agent pushes using Bearer authentication (`-remoteWrite.bearerTokenFile=/run/identity/moe.token`)
+The agent starts as soon as `hitokoto-api` starts (`condition: service_started`)
+and pushes using Bearer authentication (`-remoteWrite.bearerTokenFile=/run/identity/moe.token`)
 and Prometheus Remote Write 1.0. The 15-second scrape renames `up` to
 `hitokoto_node_scrape_up` and passes only the eleven accepted metric families
-through the write filter. The persistent queue is bounded at 2 GiB per
-destination. Alert on drops and backlog. Overflows and rejected writes can
-create permanent gaps. Keep the queue volume and destination stable during
-recovery.
+through the write filter:
+
+- **Scrape failure (`hitokoto_node_scrape_up == 0` → `HitokotoNodeScrapeFailed`)**:
+  fires while the `hitokoto-api` container is running (sharing its network
+  namespace with `vmagent`) whenever `127.0.0.1:9108/metrics` fails or never
+  becomes reachable during cold start.
+- **Series disappearance (`HitokotoNodeOffline` / `HitokotoFleetMissing`)**:
+  because `vmagent` shares `hitokoto-api`'s network namespace, stopping or
+  recreating the `hitokoto-api` container stops `vmagent` too, so metrics stop
+  arriving rather than emitting `0`; container-down and remote-write outages are
+  therefore caught by series-absence alerts and Moe's node report timeout.
+
+The persistent queue is bounded at 2 GiB per destination. Alert on drops and
+backlog. Overflows and rejected writes can create permanent gaps. Keep the queue
+volume and destination stable during recovery.
 
 ### Optional zero-host-TUN EasyTier push mesh
 
@@ -541,9 +567,13 @@ avoid colliding with cloud provider defaults.
 2. **Standalone edge node stack** ([deploy/compose/node/docker-compose.easytier.yml](../deploy/compose/node/docker-compose.easytier.yml)):
    - `easytier` shares `hitokoto-api`'s private loopback via
      `network_mode: "service:hitokoto-api"` in pure userspace
-     `--no-tun --no-listener` mode, with **no `/dev/net/tun`**, **no `NET_ADMIN`**,
-     **no `privileged`**, **no `-n` subnet proxy**, and **zero inbound ports**
-     on the edge node.
+     `--no-tun --no-listener --dhcp` mode, with **no `/dev/net/tun`**,
+     **no `NET_ADMIN`**, **no `privileged`**, **no `-n` subnet proxy**, and
+     **zero inbound ports** on the edge node. `--dhcp` allocates a unique
+     virtual IPv4 from the center's mesh subnet so EasyTier v2.7.2 initializes
+     the userspace TCP data plane (`SmoltcpPlane`) required by `--port-forward`
+     (operators who prefer static addressing may replace `--dhcp` with
+     `-i <unique-ip>/24`).
    - EasyTier forwards `tcp://127.0.0.1:18082/<EASYTIER_CENTER_IP>:8082` over
      the encrypted mesh (`ET_PRIVATE_MODE=true`, `ET_LATENCY_FIRST=true`). Both
      `hitokoto-api` (`HITOKOTO_MANAGEMENT__PUSH_URL=http://127.0.0.1:18082`)

@@ -128,7 +128,10 @@ def check_easytier_stacks(node_base, node_et_stack, moe_base, moe_et_stack):
     )
     assert "-remoteWrite.bearerTokenFile=/run/identity/moe.token" in et_vm["command"]
     assert not any(arg.startswith("-remoteWrite.tls") for arg in et_vm["command"])
-    assert set(et_vm["depends_on"]) == {"hitokoto-api", "easytier"}
+    assert et_vm["depends_on"] == {
+        "hitokoto-api": {"condition": "service_started"},
+        "easytier": {"condition": "service_started"},
+    }
 
     node_et = node_et_stack["services"]["easytier"]
     assert node_et["image"] == EASYTIER_IMAGE
@@ -141,7 +144,7 @@ def check_easytier_stacks(node_base, node_et_stack, moe_base, moe_et_stack):
     assert node_et["environment"]["ET_LATENCY_FIRST"] == "true"
     assert ":?" in node_et["environment"]["ET_PEERS"]
     node_cmd = node_et["command"]
-    assert "--no-tun" in node_cmd and "--no-listener" in node_cmd
+    assert "--no-tun" in node_cmd and "--no-listener" in node_cmd and "--dhcp" in node_cmd
     assert "--port-forward" in node_cmd
     assert "-n" not in node_cmd and "-i" not in node_cmd and "--ipv4" not in node_cmd
     forward_spec = node_cmd[node_cmd.index("--port-forward") + 1]
@@ -264,6 +267,9 @@ def main():
         "vmagent": ["127.0.0.1:8429"],
     }
     write = edge["vmagent"]["command"]
+    assert edge["vmagent"]["depends_on"] == {
+        "hitokoto-api": {"condition": "service_started"},
+    }
     assert "-remoteWrite.url=${MOE_PUSH_URL:?Set the Moe ingest origin URL}/ingest/v1/write" in write
     assert "-remoteWrite.bearerTokenFile=/run/identity/moe.token" in write
     assert not any(arg.startswith("-remoteWrite.tls") for arg in write)

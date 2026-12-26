@@ -7,11 +7,15 @@ name: hitokoto-node
 #
 # Only `hitokoto-api` attaches to the `edge` bridge; `easytier`, `vmagent` and
 # optional `otel-collector` share `hitokoto-api`'s private loopback.
-# EasyTier runs in `--no-tun --no-listener` mode (no `/dev/net/tun`, no `NET_ADMIN`,
-# no `privileged`, no `network_mode: host`, no `-n` subnet proxy, zero inbound ports)
-# and forwards `127.0.0.1:18082` over the encrypted private mesh to the center's
-# ingest listener (`<EASYTIER_CENTER_IP>:8082`). Both `hitokoto-api` and `vmagent`
-# push snapshots and metrics to `http://127.0.0.1:18082` using `./private/moe.token`.
+# EasyTier runs in `--no-tun --no-listener --dhcp` mode (no `/dev/net/tun`, no
+# `NET_ADMIN`, no `privileged`, no `network_mode: host`, no `-n` subnet proxy,
+# zero inbound ports). `--dhcp` allocates a unique virtual IPv4 from the center's
+# mesh subnet so EasyTier v2.7.2 initializes its userspace TCP data plane
+# (`SmoltcpPlane`) required by `--port-forward` (operators may alternatively pass
+# `-i <unique-ip>/24`). It forwards `127.0.0.1:18082` over the encrypted private
+# mesh to the center's ingest listener (`<EASYTIER_CENTER_IP>:8082`). Both
+# `hitokoto-api` and `vmagent` push snapshots and metrics to
+# `http://127.0.0.1:18082` using `./private/moe.token`.
 # Requires `hitokoto/api:3.2.0+` once released for native `/ingest/v1/snapshot` push.
 services:
   hitokoto-api:
@@ -64,6 +68,7 @@ services:
     command:
       - --no-tun
       - --no-listener
+      - --dhcp
       - --hostname
       - ${HITOKOTO_SERVER_ID:?Set a unique server ID}
       - --port-forward
@@ -75,7 +80,7 @@ services:
     restart: unless-stopped
     depends_on:
       hitokoto-api:
-        condition: service_healthy
+        condition: service_started
       easytier:
         condition: service_started
     volumes:

@@ -159,13 +159,12 @@ export function NodeTokenIssueDialog({
 
     const envSnippet = issued
         ? [
-              `# 写入受限权限文件（chmod 600 private/moe.token），推荐与 vmagent 共享挂载`,
+              `# 1) 在「moe.token 明文」页签下载或复制一次性令牌，勿将明文写入 .env`,
+              `# 2) 确保目录与令牌文件属主为 10001:10001（hitokoto-api UID 10001，vmagent 默认 root 均可读）：`,
+              `#    install -d -o 10001 -g 10001 -m 0750 private`,
+              `#    install -o 10001 -g 10001 -m 0600 moe.token private/moe.token.tmp && mv -f private/moe.token.tmp private/moe.token`,
               `HITOKOTO_SERVER_ID=${node.server_id}`,
               `MOE_PUSH_URL=https://ingest.example.invalid`,
-              `# 将以下明文保存至 ./private/moe.token（换钥无需重启容器）：`,
-              `# ${issued.token}`,
-              `# 若不使用挂载文件，也可直接注入环境变量：`,
-              `# HITOKOTO_MANAGEMENT__PUSH_TOKEN=${issued.token}`,
           ].join("\n")
         : "";
 
@@ -341,13 +340,13 @@ export function NodeTokenIssueDialog({
                             </AlertTitle>
                             <AlertDescription>
                                 <p>
-                                    关闭此弹窗后，令牌明文将立即从浏览器内存中销毁且无法找回。请立即复制或下载{" "}
+                                    关闭此弹窗后，页面不再保留或再次展示令牌明文，且后端仅存摘要无法找回。请立即复制或下载{" "}
                                     <code className="font-mono text-xs">
                                         moe.token
                                     </code>{" "}
-                                    并设权限{" "}
+                                    并设属主与权限为{" "}
                                     <code className="font-mono text-xs">
-                                        chmod 600
+                                        10001:10001 / 0600
                                     </code>
                                     ；若丢失请重新轮换签发。
                                 </p>
@@ -480,7 +479,7 @@ export function NodeTokenIssueDialog({
 
                         <DialogFooter className="border-t pt-3">
                             <Button type="button" onClick={handleClose}>
-                                我已保存令牌，关闭并销毁明文
+                                我已保存令牌并关闭
                             </Button>
                         </DialogFooter>
                     </div>

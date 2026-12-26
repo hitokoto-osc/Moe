@@ -115,26 +115,10 @@ function Dashboard() {
         gapsQuery.isFetching ||
         targetsQuery.isFetching;
 
-    const liveSelection = useMemo<Selection | undefined>(() => {
-        if (!selection) return undefined;
-        if (!selection.node) return selection;
-        const latest = nodes.find((n) => n.node_id === selection.node?.node_id);
-        return latest ? { ...selection, node: latest } : selection;
+    const latestSelectedNode = useMemo(() => {
+        if (!selection?.node) return undefined;
+        return nodes.find((n) => n.node_id === selection.node?.node_id);
     }, [nodes, selection]);
-
-    const liveIssueTarget = useMemo(() => {
-        if (!issueTarget) return undefined;
-        return (
-            nodes.find((n) => n.node_id === issueTarget.node_id) ?? issueTarget
-        );
-    }, [issueTarget, nodes]);
-
-    const liveTokenTarget = useMemo(() => {
-        if (!tokenTarget) return undefined;
-        return (
-            nodes.find((n) => n.node_id === tokenTarget.node_id) ?? tokenTarget
-        );
-    }, [nodes, tokenTarget]);
 
     const filtered = useMemo(() => {
         const needle = query.trim().toLowerCase();
@@ -453,26 +437,27 @@ function Dashboard() {
                 </div>
             </main>
 
-            {liveSelection && user && (
+            {selection && user && (
                 <NodeMutationDialog
-                    selection={liveSelection}
+                    selection={selection}
+                    latestNode={latestSelectedNode}
                     caIssuerEnabled={user.ca_issuer_enabled}
                     csrf={user.csrf_token}
                     onClose={() => setSelection(undefined)}
                 />
             )}
 
-            {liveIssueTarget && user && canIssueCert && (
+            {issueTarget && user && canIssueCert && (
                 <NodeCertificateIssueDialog
-                    node={liveIssueTarget}
+                    node={issueTarget}
                     csrf={user.csrf_token}
                     onClose={() => setIssueTarget(undefined)}
                 />
             )}
 
-            {liveTokenTarget && user && canWrite && (
+            {tokenTarget && user && canWrite && (
                 <NodeTokenIssueDialog
-                    node={liveTokenTarget}
+                    node={tokenTarget}
                     csrf={user.csrf_token}
                     onClose={() => setTokenTarget(undefined)}
                 />

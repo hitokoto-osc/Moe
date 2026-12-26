@@ -150,6 +150,7 @@ function DialogActionFooter({
 
 interface InnerFormProps {
     node?: NodeRow;
+    latestNode?: NodeRow;
     caIssuerEnabled?: boolean;
     busy: boolean;
     errorMessage: string;
@@ -977,6 +978,7 @@ function RotateNodeForm({
 
 function ApproveNodeForm({
     node,
+    latestNode,
     busy,
     errorMessage,
     onCancel,
@@ -984,6 +986,32 @@ function ApproveNodeForm({
 }: InnerFormProps) {
     const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
     const isEdgePush = node?.mode === Mode.EdgePush;
+    const revisionDrifted = Boolean(
+        isEdgePush &&
+        node &&
+        (!latestNode ||
+            latestNode.revision !== node.revision ||
+            latestNode.state !== node.state ||
+            latestNode.mode !== node.mode),
+    );
+    const currentPreflight =
+        isEdgePush && !revisionDrifted
+            ? (latestNode?.preflight ?? null)
+            : (node?.preflight ?? null);
+    const effectiveNode =
+        node && isEdgePush ? { ...node, preflight: currentPreflight } : node;
+
+    const getApproveBlocker = (atSec: number): string | null => {
+        if (!effectiveNode || effectiveNode.mode !== Mode.EdgePush) {
+            return null;
+        }
+        if (revisionDrifted) {
+            return latestNode
+                ? `节点修订或状态已发生变更（当前修订 rev ${latestNode.revision}），请关闭并重新打开审批弹窗以核对最新预检信息`
+                : "节点已从当前清单中移除，请关闭弹窗并刷新页面";
+        }
+        return getEdgePushApproveBlocker(effectiveNode, atSec);
+    };
 
     useEffect(() => {
         if (!isEdgePush) return;
@@ -992,18 +1020,17 @@ function ApproveNodeForm({
             setNowSec(Math.floor(Date.now() / 1000));
         }, 1000);
         return () => window.clearInterval(timer);
-    }, [isEdgePush, node?.preflight?.seen_at]);
+    }, [isEdgePush, currentPreflight?.seen_at]);
 
-    const approveBlocker = node
-        ? getEdgePushApproveBlocker(node, nowSec)
-        : null;
+    const approveBlocker = getApproveBlocker(nowSec);
+    const seenInstanceRef = useRef(currentPreflight?.instance_id ?? "");
 
     const form = useForm({
         defaultValues: { source_verified: false, reason: "" },
         validators: { onSubmit: approveFormSchema },
         onSubmit: async ({ value }) => {
             const currentSec = Math.floor(Date.now() / 1000);
-            if (node && getEdgePushApproveBlocker(node, currentSec) !== null) {
+            if (getApproveBlocker(currentSec) !== null) {
                 setNowSec(currentSec);
                 return;
             }
@@ -1012,9 +1039,18 @@ function ApproveNodeForm({
         },
     });
 
+    useEffect(() => {
+        if (!isEdgePush) return;
+        const nextInstance = currentPreflight?.instance_id ?? "";
+        if (nextInstance !== seenInstanceRef.current) {
+            seenInstanceRef.current = nextInstance;
+            form.setFieldValue("source_verified", false);
+        }
+    }, [currentPreflight?.instance_id, form, isEdgePush]);
+
     const preflightFresh =
-        node?.preflight != null
-            ? isPreflightFresh(node.preflight.seen_at, nowSec)
+        currentPreflight != null
+            ? isPreflightFresh(currentPreflight.seen_at, nowSec)
             : false;
 
     return (
@@ -1024,10 +1060,7 @@ function ApproveNodeForm({
                 e.preventDefault();
                 e.stopPropagation();
                 const currentSec = Math.floor(Date.now() / 1000);
-                if (
-                    node &&
-                    getEdgePushApproveBlocker(node, currentSec) !== null
-                ) {
+                if (getApproveBlocker(currentSec) !== null) {
                     setNowSec(currentSec);
                     return;
                 }
@@ -1037,7 +1070,7 @@ function ApproveNodeForm({
         >
             {node &&
                 (node.mode === Mode.EdgePush ? (
-                    node.preflight ? (
+                    currentPreflight ? (
                         <div className="space-y-2.5 rounded-lg border bg-muted/30 p-3.5 text-xs">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="font-medium text-foreground">
@@ -1051,7 +1084,7 @@ function ApproveNodeForm({
                                         <CheckCircle2 className="size-3" />
                                         30s 内新鲜 ·{" "}
                                         {formatRelativeTime(
-                                            node.preflight.seen_at,
+                                            currentPreflight.seen_at,
                                             nowSec,
                                         )}
                                     </Badge>
@@ -1061,11 +1094,13 @@ function ApproveNodeForm({
                                         className="gap-1 text-[11px]"
                                     >
                                         <AlertTriangle className="size-3" />
-                                        {node.preflight.pending_import
-                                            ? "历史导入未完成"
-                                            : !preflightFresh
-                                              ? `已超过 30s（${formatRelativeTime(node.preflight.seen_at, nowSec)}）`
-                                              : "预检未通过"}
+                                        {revisionDrifted
+                                            ? "节点修订已变更"
+                                            : currentPreflight.pending_import
+                                              ? "历史导入未完成"
+                                              : !preflightFresh
+                                                ? `已超过 30s（${formatRelativeTime(currentPreflight.seen_at, nowSec)}）`
+                                                : "预检未通过"}
                                     </Badge>
                                 )}
                             </div>
@@ -1074,10 +1109,10 @@ function ApproveNodeForm({
                                     预检实例 ID
                                 </span>
                                 <code className="truncate font-mono text-foreground">
-                                    {node.preflight.instance_id}
+                                    {currentPreflight.instance_id}
                                 </code>
                                 <CopyButton
-                                    value={node.preflight.instance_id}
+                                    value={currentPreflight.instance_id}
                                     label="预检实例 ID"
                                 />
 
@@ -1085,10 +1120,10 @@ function ApproveNodeForm({
                                     预检服务 ID
                                 </span>
                                 <code className="truncate font-mono text-foreground">
-                                    {node.preflight.server_id}
+                                    {currentPreflight.server_id}
                                 </code>
                                 <CopyButton
-                                    value={node.preflight.server_id}
+                                    value={currentPreflight.server_id}
                                     label="预检服务 ID"
                                 />
 
@@ -1107,7 +1142,7 @@ function ApproveNodeForm({
                                     导入状态
                                 </span>
                                 <span className="font-medium text-foreground">
-                                    {node.preflight.pending_import
+                                    {currentPreflight.pending_import
                                         ? "历史导入未完成（不可审批）"
                                         : "历史导入已完成"}
                                 </span>
@@ -1117,9 +1152,9 @@ function ApproveNodeForm({
                                     累计总计
                                 </span>
                                 <span className="font-mono tabular-nums text-foreground">
-                                    {node.preflight.lifetime_all != null
+                                    {currentPreflight.lifetime_all != null
                                         ? formatInteger(
-                                              node.preflight.lifetime_all,
+                                              currentPreflight.lifetime_all,
                                           )
                                         : "待首次落盘"}
                                 </span>
@@ -1129,7 +1164,9 @@ function ApproveNodeForm({
                             <p className="text-muted-foreground">
                                 上报时间：
                                 <span className="font-mono text-foreground">
-                                    {formatAbsoluteTime(node.preflight.seen_at)}
+                                    {formatAbsoluteTime(
+                                        currentPreflight.seen_at,
+                                    )}
                                 </span>
                                 。审批通过后将自动绑定上述实例 ID 并开放采集。
                             </p>
@@ -1146,16 +1183,24 @@ function ApproveNodeForm({
                     ) : (
                         <Alert variant="destructive">
                             <AlertTriangle className="size-4" />
-                            <AlertTitle>尚未收到节点首包预检</AlertTitle>
+                            <AlertTitle>
+                                {revisionDrifted
+                                    ? "节点修订或状态已变更"
+                                    : "尚未收到节点首包预检"}
+                            </AlertTitle>
                             <AlertDescription>
-                                <p>
-                                    请先点击「签发推送令牌」并在节点部署{" "}
-                                    <code className="font-mono text-xs">
-                                        moe.token
-                                    </code>{" "}
-                                    启动推送，待收到 30
-                                    秒内的新鲜预检快照后再执行批准接入。
-                                </p>
+                                {revisionDrifted ? (
+                                    <p>{approveBlocker}</p>
+                                ) : (
+                                    <p>
+                                        请先点击「签发推送令牌」并在节点部署{" "}
+                                        <code className="font-mono text-xs">
+                                            moe.token
+                                        </code>{" "}
+                                        启动推送，待收到 30
+                                        秒内的新鲜预检快照后再执行批准接入。
+                                    </p>
+                                )}
                             </AlertDescription>
                         </Alert>
                     )
@@ -1470,11 +1515,13 @@ function ReasonNodeForm({
 
 export function NodeMutationDialog({
     selection,
+    latestNode,
     caIssuerEnabled,
     csrf,
     onClose,
 }: {
     selection: Selection;
+    latestNode?: NodeRow;
     caIssuerEnabled: boolean;
     csrf: string;
     onClose: () => void;
@@ -1527,12 +1574,17 @@ export function NodeMutationDialog({
 
     const sharedProps: InnerFormProps = {
         node,
+        latestNode,
         caIssuerEnabled,
         busy: mutation.isPending,
         errorMessage,
         onCancel: onClose,
         onSubmitMutation: async (change) => {
-            await mutation.mutateAsync(change);
+            try {
+                await mutation.mutateAsync(change);
+            } catch {
+                // Surfaced via mutation.error in SubmissionErrorBanner.
+            }
         },
     };
 

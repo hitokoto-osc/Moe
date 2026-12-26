@@ -118,7 +118,8 @@ observed traffic, rollout times and disk budgets.
 | --- | --- | --- |
 | HitokotoHigh5xxRatio | Per-node 5xx share > 1% and at least 1 request/s over 5 min | 5 min |
 | HitokotoHighP99 | Per-node header P99 > 500 ms over 5 min | 5 min |
-| HitokotoNodeOffline | Node seen within 24 h has no process sample in 2 min | 1 min |
+| HitokotoNodeScrapeFailed | Local `vmagent` scrape of `hitokoto-api` returned `hitokoto_node_scrape_up == 0` (container running, `:9108` unreachable/failing) | 1 min |
+| HitokotoNodeOffline | Node seen within 24 h has no process sample in 2 min (covers container stop/recreate or write-path outage where series disappear) | 1 min |
 | HitokotoFleetMissing | No process samples anywhere in 2 min | 1 min |
 | HitokotoBundleDrift | Node trails the newest reported bundle timestamp | 15 min |
 | MoeRemoteWriteBacklog | Agent has more than 256 MiB pending across destinations | 10 min |

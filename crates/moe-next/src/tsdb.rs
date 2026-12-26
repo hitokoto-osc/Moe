@@ -138,6 +138,8 @@ enum Metric {
     Sentences,
     #[strum(serialize = "hitokoto_requests_checkpoint_age_seconds")]
     CheckpointAge,
+    #[strum(serialize = "hitokoto_node_scrape_up")]
+    ScrapeUp,
 }
 impl TryFrom<String> for Metric {
     type Error = strum::ParseError;

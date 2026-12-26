@@ -1,8 +1,10 @@
-# Deploy Moe and Hitokoto API 3.1.0
+# Deploy Moe and Hitokoto API
 
-The new center template requires the image containing `/usr/local/bin/moe`.
-Until the 2.2.0 release updates the pinned image, build this checkout's
-Dockerfile and use that local image for testing. For production, use the
+The edge-push architecture (dedicated `:8082` ingest listener, one-click push
+tokens and dual-container node push) requires **Moe v2.3.0+** and
+**`hitokoto/api:3.2.0+`** once released. Until those images are published,
+build this checkout's Dockerfile for Moe (and `hitokoto-api` `main` for native
+snapshot push) when testing edge-push end to end. For production, use the
 Compose files bundled with the deployed version.
 
 Use the [center stack](../deploy/compose/moe/) on a dedicated Linux host
@@ -14,10 +16,14 @@ so the relative Grafana and alert mounts resolve.
 ```text
 Public HTTPS ── ingress ── Moe 127.0.0.1:8080 ── status page and read-only APIs
 Operators ── browser gateway ── 127.0.0.1:8081 ── admin UI and API
-Edge API :8000 ← application ingress          │
-   └─ :9108/metrics → vmagent → mTLS gateway ─┴─ /internal/write → VM :8428
-      :9108/snapshot ← private TLS :9443 ← Moe collector
+Edge node (recommended edge_push, 2 containers):
+   hitokoto-api :8000 ← application ingress
+      ├─ native push (Bearer moe.token) ──┐
+      └─ :9108/metrics → vmagent ─────────┴─ CDN / LAN / EasyTier :18082
+                                               └─ Moe 127.0.0.1:8082 (/ingest/v1/snapshot, /ingest/v1/write) → VM :8428
       OTLP/HTTP → :4318 → optional collector → trace backend
+Optional legacy central_scrape:
+   Moe collector → private mTLS :9443 → node :9108/snapshot
 Moe → SQLite or PostgreSQL → off-site restore → independent publication receipt
 Moe / Grafana / vmalert → victoriametrics:8428 (private center bridge)
 ```
@@ -26,22 +32,25 @@ Moe / Grafana / vmalert → victoriametrics:8428 (private center bridge)
 
 Each project has its own [Compose bridge](https://docs.docker.com/compose/how-tos/networking/)
 with **no `network_mode: host`** and **no Nginx containers inside Compose**.
-External Nginx instances handle public HTTPS ingress, authenticated browser/machine
-gateways, mTLS termination and route allowlists.
+External Nginx instances (and optionally a CDN in front of `:8082`) handle
+public HTTPS ingress, authenticated browser gateways, origin-key protection,
+and route allowlists.
 
 On an edge node, `hitokoto-api` owns the `edge` bridge namespace and publishes
-only `127.0.0.1:${API_PORT:-8000}:8000`; `vmagent` and the optional
-`otel-collector` share its loopback via `network_mode: "service:hitokoto-api"`.
+only `127.0.0.1:${API_PORT:-8000}:8000`; `vmagent`, optional `easytier`
+(`--port-forward`), and optional `otel-collector` share its loopback via
+`network_mode: "service:hitokoto-api"`.
 At the center, `moe`, `victoriametrics`, `vmagent-infra`, `vmalert`,
 `grafana` and optional `postgres` run directly on the isolated `center` bridge.
-Only the three ports needed by external Nginx are published to host IPv4
+Only the four ports needed by external ingress are published to host IPv4
 loopback; `victoriametrics:8428`, `vmagent-infra:8429`, `vmalert:8880` and
 `postgres:5432` have no host port mappings.
 
-Inside the center container, `moe` binds `0.0.0.0:8080` and `0.0.0.0:8081`
+Inside the center container, `moe` binds `0.0.0.0:8080`, `0.0.0.0:8081`
 (explicitly opted in via `internal.allow_non_loopback: true`, which still
-rejects public IP literals) so Docker's loopback port publishing reaches the
-container, and connects to VictoriaMetrics directly at `victoriametrics:8428`.
+rejects public IP literals), and `0.0.0.0:8082` (`ingest.listen` for edge-push
+Bearer ingestion) so Docker's loopback port publishing reaches the container,
+and connects to VictoriaMetrics directly at `victoriametrics:8428`.
 Use `allow_non_loopback: true` with wildcard listeners **only** inside an
 isolated, controlled container bridge whose host bindings remain strictly
 loopback (`127.0.0.1:...`), and point `tsdb.host` only at loopback, private IPs
@@ -53,6 +62,7 @@ commands.
 | --- | --- | --- |
 | Center `127.0.0.1:8080` | `moe:8080` | Moe public `0.0.0.0:8080` |
 | Center `127.0.0.1:8081` | `moe:8081` | Moe control `0.0.0.0:8081` |
+| Center `127.0.0.1:8082` | `moe:8082` | Moe edge-push ingest `0.0.0.0:8082` |
 | Center `127.0.0.1:3000` | `grafana:3000` | Grafana `0.0.0.0:3000` |
 | Node `127.0.0.1:8000` | `hitokoto-api:8000` | Business listener `0.0.0.0:8000` |
 
@@ -99,28 +109,49 @@ the previous `ADMIN_ORIGIN` and `NODE_CIDR` inputs.
 Daily and monthly statistics use `Asia/Shanghai`. Hour boundaries remain
 in UTC. Grafana links keep their dashboard UIDs in the new **Moe** folder.
 
-### Certificates, identity and secrets
+### Collection modes, identity and secrets
 
-1. Assign each node a unique registry ID, persisted data volume and
-   independently reviewed source history. Issue its leaf with URI SAN
-   `spiffe://moe/node/<node_id>`, its literal private IPv4 SAN, and both
-   clientAuth and serverAuth EKUs. Use this same leaf for machine writes
-   and snapshot TLS. The certificate fingerprint is the SHA-256 digest
-   of the DER leaf, in lowercase hex.
-2. Issue a separate Moe client certificate for snapshot probes. Allow only
-   that identity at the snapshot proxy. Use a dedicated client CA or an
-   explicit identity ACL, certificate expiry checks and revocation policy.
-   Give Moe the node issuing CA and give the agent the private gateway CA.
-3. Configure two independent gateway policies per the
-   [identity contract](spec/service-discovery-protocol.md). On the machine
-   listener verify the client certificate, URI SAN and revocation. Derive the
-   role, subject and fingerprint from the verified peer. On the browser
-   listener enforce authentication, session expiry and viewer/admin roles.
-   Preserve Origin and bind a unique session ID to each login. Strip **all**
-   inbound `X-Moe-*` fields before setting trusted headers, including the
-   shared gateway key. Forward only the authorized route set to loopback
-   8081. Preserve the remote write body, encoding, content type, protocol
-   version and response status. Disable request body and credential logging.
+Moe supports two mutually exclusive node collection modes:
+
+- **`edge_push` (recommended default)**: Each edge node pushes both
+  snapshots (`POST /ingest/v1/snapshot`) and Prometheus Remote Write metrics
+  (`POST /ingest/v1/write`) directly to Moe's `:8082` ingest listener using a
+  per-node Bearer token (`moe.token`, issued once in `/admin/ui/`). Edge nodes
+  require **no node mTLS certificates, no external node Nginx for `/snapshot`,
+  and no host heartbeat timer**. Reachability to `:8082` can be provided over a
+  single-domain HTTPS CDN (EdgeOne / Cloudflare with `X-Moe-Origin-Key`), a
+  private LAN/VPC, or zero-TUN EasyTier `--port-forward`.
+- **`central_scrape` (optional private-network pull mode)**: Moe actively
+  probes `https://<private-ip>:9443/snapshot` over mTLS and receives metrics
+  through the mTLS machine gateway on `:8081`. Pure `edge_push` centers do
+  **not** need `MOE_PROBE_PEM`, `MOE_PROBE_CA_PEM`, `security.probe_ca`, or
+  `MOE_SECURITY__ALLOWED_CIDR`.
+
+1. **Browser admin gateway (`:8081`)**: Enforce authentication, session expiry
+   and viewer/admin roles per the
+   [identity contract](spec/service-discovery-protocol.md). Preserve `Origin`
+   and bind a unique session ID to each login. Strip **all** inbound `X-Moe-*`
+   fields before setting trusted headers, including the shared gateway key.
+   Forward only the authorized route set to loopback `8081`. Disable request
+   body and credential logging.
+2. **Edge-push ingest listener (`:8082`)**: Accepts only `POST /ingest/v1/snapshot`
+   and `POST /ingest/v1/write` authenticated with each node's per-node Bearer
+   token (`Authorization: Bearer <token>`). When fronted by a public CDN, set
+   `MOE_INGEST__ORIGIN_KEY` (32–256 visible ASCII chars, or mount
+   `private/moe/origin-key`) and configure the CDN to inject the matching
+   `X-Moe-Origin-Key` header on every origin request.
+3. **Only when using `central_scrape`**:
+   - Assign each node a unique registry ID, persisted data volume and
+     independently reviewed source history. Issue its leaf with URI SAN
+     `spiffe://moe/node/<node_id>`, its literal private IPv4 SAN, and both
+     clientAuth and serverAuth EKUs. The certificate fingerprint is the SHA-256
+     digest of the DER leaf, in lowercase hex.
+   - Issue a separate Moe client certificate for snapshot probes (`MOE_PROBE_PEM`
+     / `private/moe/probe.pem`) and give Moe the node issuing CA
+     (`MOE_PROBE_CA_PEM` / `security.probe_ca`). On the mTLS machine listener,
+     verify the client certificate, URI SAN and revocation, derive role/subject/
+     fingerprint from the verified peer, and preserve the remote write body,
+     encoding, content type, protocol version and response status.
 4. Manage secrets outside Git. Restrict files to the relevant container UID,
    allow traversal of their parent directories and install only the required
    files under each mount. Never paste rendered Compose output into tickets.
@@ -265,18 +296,23 @@ certificates valid.
 
 From `deploy/compose/moe`, copy `.env.example` to `.env`. Set
 `MOE_SECURITY__ORIGIN` to the exact HTTPS browser origin without a path or trailing
-slash. Set `MOE_SECURITY__ALLOWED_CIDR` to the permitted RFC1918 range and configure
-`ALERTMANAGER_URL` for a private Alertmanager reachable from the bridge.
-A loopback URL there would point to the center container namespace. Edit
-[moe.yml](../deploy/compose/moe/moe.yml) for additional CIDRs.
+slash, and configure `ALERTMANAGER_URL` for a private Alertmanager reachable
+from the bridge (a loopback URL there would point to the center container
+namespace). For a pure `edge_push` deployment, leave `MOE_PROBE_PEM`,
+`MOE_PROBE_CA_PEM` and `MOE_SECURITY__ALLOWED_CIDR` unset; set
+`MOE_INGEST__ORIGIN_KEY` when exposing `:8082` behind a public CDN. Only
+configure `MOE_SECURITY__ALLOWED_CIDR` (or additional CIDRs in
+[moe.yml](../deploy/compose/moe/moe.yml)) and probe certificates when also
+managing `central_scrape` nodes.
 The example retains 90 days of raw samples. Size the disk for your traffic
 and monitor free space before extending retention.
 
 | File under the center directory | Provisioning |
 | --- | --- |
-| `private/moe/gateway-key` | 32 random bytes as 64 lowercase hex characters, shared only with trusted gateways |
-| `private/moe/probe.pem` | Moe client PEM chain and its private key in one file |
-| `private/moe/snapshot-ca.pem` | PEM CA for the node snapshot certificates |
+| `private/moe/gateway-key` | 32 random bytes as 64 lowercase hex characters, shared only with trusted gateways (or `MOE_GATEWAY_KEY`) |
+| `private/moe/origin-key` | Optional. 32–256 visible ASCII chars matching CDN `X-Moe-Origin-Key` (or `MOE_INGEST__ORIGIN_KEY`) |
+| `private/moe/probe.pem` | Optional (`central_scrape` only). Moe client PEM chain and private key in one file |
+| `private/moe/snapshot-ca.pem` | Optional (`central_scrape` only; uncomment `security.probe_ca` in `moe.yml` or set `MOE_PROBE_CA_PEM`) |
 | `private/grafana/admin-password` | Unique initial Grafana password from the secret manager |
 | `publication/confirmed.json` | Initially absent. Only the independent backup authority writes this file. |
 
@@ -316,40 +352,133 @@ docker compose up -d
 docker compose ps
 curl -fsS http://127.0.0.1:8080/healthz
 curl -fsS http://127.0.0.1:8080/status/ >/dev/null
+test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8082/ingest/v1/snapshot)" = 401
 docker compose exec -T moe curl -fsS http://victoriametrics:8428/health
 ```
 
 The first service startup applies the shared migrations. Confirm a request
-to the raw admin API without the gateway is rejected. Visit
-`https://<admin-origin>/admin/ui/` through the browser gateway. Use a
+to the raw admin API without the gateway is rejected (`401`) and an
+unauthenticated `POST /ingest/v1/snapshot` on `127.0.0.1:8082` returns `401`.
+Visit `https://<admin-origin>/admin/ui/` through the browser gateway. Use a
 viewer account for inspection and a separate administrator for mutations.
 A new center can serve health and the status shell while v1 reports code
 `-1` and v2 returns 503 pending independent publication.
 
+### Expose `:8082` ingest over CDN, LAN, or EasyTier
+
+Choose one transport for edge nodes to reach center `:8082`:
+
+1. **Single-domain HTTPS CDN (EdgeOne / Cloudflare, recommended for public edge nodes)**:
+   - Provision a dedicated domain (e.g., `ingest.example.org`) on EdgeOne or
+     Cloudflare pointing to an external TLS reverse proxy on the center host
+     that forwards only `/ingest/v1/snapshot` and `/ingest/v1/write` to
+     `http://127.0.0.1:8082`.
+   - Generate a random 32–256 character secret (`openssl rand -hex 32`) and set
+     it in center `MOE_INGEST__ORIGIN_KEY` (or `private/moe/origin-key`).
+   - Configure the CDN origin rule to **inject `X-Moe-Origin-Key: <secret>`**
+     on every request to your origin (and restrict origin firewall rules to CDN
+     edge IPs where available). Direct requests missing the matching header are
+     rejected by Moe before token verification.
+   - Configure mandatory CDN rules for `/ingest/v1/*`:
+     - **Cache Bypass / No Cache** (never cache `POST` responses or retry payloads).
+     - **Forward `Authorization` header verbatim** (carries the per-node Bearer token).
+     - **Preserve `Content-Encoding: snappy` and `Content-Type` verbatim** — do
+       not decompress, re-compress, or rewrite request bodies.
+     - **Bypass WAF body inspection / Managed Rules** on `/ingest/v1/write` so
+       binary Snappy Prometheus Remote Write payloads are never false-positived.
+   - Example external Nginx origin block for `ingest.example.org`:
+
+   ```nginx
+   server {
+       listen 443 ssl;
+       http2 on;
+       server_name ingest.example.org;
+
+       # Keep TLS certs and CDN IP allowlists outside Compose.
+       client_max_body_size 4m;
+
+       location ~ ^/ingest/v1/(?:snapshot|write)$ {
+           limit_except POST { deny all; }
+           proxy_http_version 1.1;
+           proxy_request_buffering off;
+           proxy_set_header Host $host;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_pass http://127.0.0.1:8082;
+       }
+       location / { return 404; }
+   }
+   ```
+
+2. **Private LAN / VPC push**:
+   - Leave `MOE_INGEST__ORIGIN_KEY` unset (or set it if forwarding through an
+     internal proxy). Bind an internal reverse proxy (or private interface
+     forwarder) to center `:8082` reachable only on your private subnet, and
+     set `MOE_PUSH_URL=http://<center-private-ip>:8082` (or HTTPS) on each node.
+3. **Zero-TUN EasyTier `--port-forward` push** (for cross-cloud nodes without
+   CDN or shared VPC): see the EasyTier section below.
+
 ## 3. Prepare an edge node
 
-The node uses `docker.io/hitokoto/api:3.1.0-telemetry` for metrics,
-Sentry and optional OTLP tracing. The standard `3.1.0` image supports
-metrics and Sentry only. Both images report errors to the built-in Sentry
-project by default. OTLP tracing stays off until explicitly enabled.
+The default edge stack runs **only two containers** (`hitokoto-api` + `vmagent`,
+plus optional `otel-collector` with `--profile tracing`) with zero node mTLS
+certificates, zero external node Nginx for `/snapshot`, and zero host heartbeat
+scripts.
 
-From `deploy/compose/node`, copy `.env.example` to `.env`. **Before the first
-start**, set `HITOKOTO_SENTRY__ENABLED=false` or `HITOKOTO_SENTRY__DSN=""`
-if you want to disable error reporting. Set a stable
-`HITOKOTO_SERVER_ID` and a private `MOE_WRITE_URL` ending in
-`/internal/write`. Compose maps the ID to `HITOKOTO_API_NAME`, which
-supplies the API's `server_id`. Install `private/node.crt` (leaf first),
-`private/node.key` and `private/gateway-ca.pem`. Check the leaf and record
-its fingerprint for enrollment.
+`hitokoto-api` native snapshot push requires `hitokoto/api:3.2.0+` once
+released (the checked-in Compose file remains pinned to
+`docker.io/hitokoto/api:3.1.0-telemetry` until `3.2.0` is published). Both
+standard and `-telemetry` images report errors to the built-in Sentry project
+by default; OTLP tracing stays off until explicitly enabled.
+
+### Register the node and issue a push token
+
+1. In the admin console (`https://<admin-origin>/admin/ui/`), click **New Node**
+   and keep the default **`edge_push`** mode. Enter the node ID, server ID,
+   unique source ID, region, visibility, weight and change reason. You do
+   **not** need `snapshot_addr`, `instance_id` or `auth_fp`.
+2. On the newly created `Pending` node, click **Issue Push Token**
+   (`POST /admin/api/v1/nodes/{id}/issue-token`). Copy or download the one-time
+   token immediately — Moe stores only its SHA-256 hash and never displays the
+   plaintext again.
+   - For a **`Pending`** node, re-issuing a token immediately invalidates the
+     previous candidate token and clears any earlier preflight report.
+   - For an **`Active`** or **`Draining`** node, rotating a token keeps the
+     previous token valid for a **300-second dual-token overlap window** so you
+     can atomically replace `private/moe.token` on the edge node without
+     dropping pushes (`hitokoto-api` and `vmagent` re-read the token file
+     dynamically).
+3. From `deploy/compose/node`, copy `.env.example` to `.env`. **Before the first
+   start**, set `HITOKOTO_SENTRY__ENABLED=false` or `HITOKOTO_SENTRY__DSN=""`
+   if you want to disable error reporting. Set `HITOKOTO_SERVER_ID` (must match
+   the registered server ID) and `MOE_PUSH_URL` (e.g.
+   `https://ingest.example.org` for CDN push or `http://10.24.0.5:8082` for LAN
+   push). Keep the plaintext token out of `.env`.
+4. Provision `./private/moe.token` with ownership **`10001:10001`** (`private/`
+   mode `0750`, `private/moe.token` mode `0600`): `hitokoto-api` runs as
+   non-root **`USER 10001:10001`** and `vmagent` runs as `0:0` by default, so
+   owning the directory and token file as `10001:10001` ensures **both**
+   containers can traverse `./private` and read `/run/identity/moe.token` while
+   blocking unrelated host users (never leave `./private` as `root:root 0700`
+   or `hitokoto-api` will fail with `EACCES`). Use atomic replacement with the
+   same ownership during rotation:
 
 ```sh
-openssl x509 -in private/node.crt -noout -dates -ext subjectAltName
-openssl x509 -in private/node.crt -outform DER | openssl dgst -sha256
+# Initial installation (run as root or with sudo)
+install -d -o 10001 -g 10001 -m 0750 private
+printf '%s\n' '<one-time-token-from-admin-ui>' | \
+  install -o 10001 -g 10001 -m 0600 /dev/stdin private/moe.token.tmp
+mv -f private/moe.token.tmp private/moe.token
+
+# During 300s zero-downtime token rotation (preserves 10001:10001 ownership)
+printf '%s\n' '<new-one-time-token>' | \
+  install -o 10001 -g 10001 -m 0600 /dev/stdin private/moe.token.tmp
+mv -f private/moe.token.tmp private/moe.token
+
 docker compose config --quiet
 docker compose pull
-docker compose up -d --wait hitokoto-api
+docker compose up -d
 docker compose exec -T hitokoto-api curl -fsS http://127.0.0.1:9108/metrics | grep '^hitokoto_http_requests_total' | head
-docker compose exec -T hitokoto-api curl -fsS http://127.0.0.1:9108/snapshot | jq '{server_id, pending_import, instance: .sample.instance_id, generation: .sample.generation}'
+docker compose exec -T hitokoto-api curl -fsS http://127.0.0.1:8429/targets
 ```
 
 Preserve the `/data` volume, the sentence bundle configuration and the
@@ -362,27 +491,117 @@ configuration so the six public sites and the accounting bucket `other`
 remain consistent. Wait for bundle readiness, a non-null lifetime sample,
 completed import and durable progress.
 
-### Protect the snapshot route with external Nginx
+### Inspect preflight and approve
 
-Nginx is provided externally rather than inside the node Compose stack.
-On the host, route public API traffic separately to `127.0.0.1:8000`.
-`hitokoto-api` binds management port `9108` strictly to loopback (`127.0.0.1:9108`)
-inside its isolated container network namespace, so a host Nginx process
-**cannot** reach container-internal `127.0.0.1:9108` directly.
+Within a few seconds of startup, `hitokoto-api` pushes its first snapshot
+preflight to `POST /ingest/v1/snapshot`. In the admin console, expand the
+`Pending` node (or open **Approve**) and verify the live **Preflight** panel:
 
-To expose `GET /snapshot` to Moe's collector over mutual TLS:
-1. Keep management port `9108` unexposed to public ingress.
-2. Bridge only `GET /snapshot` from the node container's network namespace to a
-   local loopback upstream (or run your external Nginx instance in a namespace
-   with approved loopback access to the API container). Verify the local
-   upstream first before enabling external access:
+- `instance_id` (derived from the node's persistent redb history),
+- `server_id` (matches the registered server ID),
+- `pending_import` (must be `false` before approving),
+- `lifetime_all` (matches expected historical counters), and
+- `seen_at` (fresh within 30 seconds).
+
+Click **Approve** once verified. Moe binds the node's `instance_id` directly
+from the fresh preflight, switches the node to `Active`, and begins accepting
+both snapshots and `vmagent` Prometheus Remote Write series immediately.
+
+The agent starts as soon as `hitokoto-api` starts (`condition: service_started`)
+and pushes using Bearer authentication (`-remoteWrite.bearerTokenFile=/run/identity/moe.token`)
+and Prometheus Remote Write 1.0. The 15-second scrape renames `up` to
+`hitokoto_node_scrape_up` and passes only the eleven accepted metric families
+through the write filter:
+
+- **Scrape failure (`hitokoto_node_scrape_up == 0` → `HitokotoNodeScrapeFailed`)**:
+  fires while the `hitokoto-api` container is running (sharing its network
+  namespace with `vmagent`) whenever `127.0.0.1:9108/metrics` fails or never
+  becomes reachable during cold start.
+- **Series disappearance (`HitokotoNodeOffline` / `HitokotoFleetMissing`)**:
+  because `vmagent` shares `hitokoto-api`'s network namespace, stopping or
+  recreating the `hitokoto-api` container stops `vmagent` too, so metrics stop
+  arriving rather than emitting `0`; container-down and remote-write outages are
+  therefore caught by series-absence alerts and Moe's node report timeout.
+
+The persistent queue is bounded at 2 GiB per destination. Alert on drops and
+backlog. Overflows and rejected writes can create permanent gaps. Keep the queue
+volume and destination stable during recovery.
+
+### Optional zero-host-TUN EasyTier push mesh
+
+When edge nodes sit across different cloud providers or regions without a
+public CDN or shared VPC, use the standalone single-file EasyTier Compose
+templates instead of host-level VPN daemons. Each `docker-compose.easytier.yml`
+is self-contained (all services, networks and volumes included), so you can
+launch it directly with `-f docker-compose.easytier.yml` or paste it straight
+into 1Panel without combining it with `docker-compose.yml`. Both stacks avoid
+`network_mode: host` so neither host gains a TUN device or altered host routing
+tables, and both set `ET_PRIVATE_MODE=true` and `ET_LATENCY_FIRST=true` so the
+center's public `11010` listener never relays traffic for unrelated EasyTier
+virtual networks. Pick an uncommon RFC1918 subnet such as `10.219.48.0/24` to
+avoid colliding with cloud provider defaults.
+
+1. **Standalone center stack** ([deploy/compose/moe/docker-compose.easytier.yml](../deploy/compose/moe/docker-compose.easytier.yml)):
+   - `easytier` joins the `center` bridge with DNS aliases `moe` and `moe-next`,
+     creates a container-scoped TUN device inside its own isolated network
+     namespace (`10.219.48.1/24`), publishes `11010/udp` and `11010/tcp` for
+     incoming edge peers, and owns `moe`'s host-loopback bindings
+     (`127.0.0.1:8080`, `127.0.0.1:8081`, `127.0.0.1:8082`).
+   - `moe` uses `network_mode: "service:easytier"`, so its `:8082` ingest
+     listener is reachable over the encrypted mesh at `10.219.48.1:8082` while
+     still resolving `victoriametrics:8428` and `postgres:5432` through
+     `center` bridge DNS.
+   - **Reachability scope**: because `moe` shares `easytier`'s network namespace
+     (`0.0.0.0:8080`, `0.0.0.0:8081`, `0.0.0.0:8082`), keep
+     `ET_PRIVATE_MODE=true`, generate a dedicated 32-byte random
+     `EASYTIER_NETWORK_SECRET` (`openssl rand -hex 32`), admit only trusted Moe
+     edge nodes to this mesh, and keep admin authentication enforced by the
+     external browser gateway rather than relying on network isolation alone.
+   - Set `EASYTIER_NETWORK_NAME` and `EASYTIER_NETWORK_SECRET` in `.env` (and
+     optional comma-separated `ET_PEERS` if the center is behind NAT), allow
+     `11010/udp` and `11010/tcp` on the center firewall, then validate and start:
    ```sh
-   curl -fsS http://127.0.0.1:<SNAPSHOT_LOCAL_UPSTREAM_PORT>/snapshot | jq '.sample.instance_id'
+   docker compose -f docker-compose.easytier.yml config --quiet
+   docker compose -f docker-compose.easytier.yml up -d
    ```
-3. Terminate mTLS on the node's private IPv4 interface in your external Nginx
-   with a dedicated probe CA that issues **only** the approved Moe client
-   identity, allowing only `GET /snapshot` and restricting source IPs in both
-   Nginx and the host firewall:
+2. **Standalone edge node stack** ([deploy/compose/node/docker-compose.easytier.yml](../deploy/compose/node/docker-compose.easytier.yml)):
+   - `easytier` shares `hitokoto-api`'s private loopback via
+     `network_mode: "service:hitokoto-api"` in pure userspace
+     `--no-tun --no-listener --dhcp` mode, with **no `/dev/net/tun`**,
+     **no `NET_ADMIN`**, **no `privileged`**, **no `-n` subnet proxy**, and
+     **zero inbound ports** on the edge node. `--dhcp` allocates a unique
+     virtual IPv4 from the center's mesh subnet so EasyTier v2.7.2 initializes
+     the userspace TCP data plane (`SmoltcpPlane`) required by `--port-forward`
+     (operators who prefer static addressing may replace `--dhcp` with
+     `-i <unique-ip>/24`).
+   - EasyTier forwards `tcp://127.0.0.1:18082/<EASYTIER_CENTER_IP>:8082` over
+     the encrypted mesh (`ET_PRIVATE_MODE=true`, `ET_LATENCY_FIRST=true`). Both
+     `hitokoto-api` (`HITOKOTO_MANAGEMENT__PUSH_URL=http://127.0.0.1:18082`)
+     and `vmagent` (`http://127.0.0.1:18082/ingest/v1/write`) push locally to
+     `127.0.0.1:18082` with `./private/moe.token`.
+   - Set the same `EASYTIER_NETWORK_NAME` and `EASYTIER_NETWORK_SECRET` as the
+     center in `.env`, plus `EASYTIER_PEERS` with one or more comma-separated
+     center/relay peers (for example
+     `tcp://<center-public-ip>:11010,udp://<relay-ip>:11010`). Uncomment
+     `ET_DISABLE_P2P: "true"` in strict NAT environments if direct P2P hole
+     punching is undesirable. Validate and start:
+   ```sh
+   docker compose -f docker-compose.easytier.yml config --quiet
+   docker compose -f docker-compose.easytier.yml up -d
+   ```
+
+### Optional legacy `central_scrape` mode (private mTLS pull)
+
+If an environment cannot use `edge_push` and prefers center-initiated probing
+over a private RFC1918 network:
+
+1. On the center, configure `MOE_SECURITY__ALLOWED_CIDR` (e.g. `10.24.0.0/16`),
+   `MOE_PROBE_PEM` (or `private/moe/probe.pem`) and `MOE_PROBE_CA_PEM` (or
+   uncomment `security.probe_ca` in `moe.yml`).
+2. On the node, keep management port `9108` unexposed to public ingress, bridge
+   only `GET /snapshot` from the API container's loopback to a local upstream,
+   and terminate mTLS on `<private-ip>:9443` in external Nginx with a dedicated
+   probe CA allowing only the Moe client identity:
 
 ```nginx
 server {
@@ -397,114 +616,24 @@ server {
 
     location = /snapshot {
         limit_except GET { deny all; }
-        # Replace with your verified local loopback forwarder/upstream for container 127.0.0.1:9108.
         proxy_pass http://127.0.0.1:<SNAPSHOT_LOCAL_UPSTREAM_PORT>/snapshot;
     }
     location / { return 404; }
 }
 ```
 
-From the center, verify the private IP SAN, CA chain and client authentication.
-A request without the client certificate must fail.
+3. From the center, verify the private IP SAN, CA chain and client
+   authentication before enrolling the node as **`central_scrape`** in Admin UI
+   (supplying `snapshot_addr`, `instance_id`, and `auth_fp`), configure `vmagent`
+   with `-remoteWrite.url=https://<machine-gateway>/internal/write` plus mTLS
+   flags (`-remoteWrite.tlsCAFile`, `-remoteWrite.tlsCertFile`,
+   `-remoteWrite.tlsKeyFile`), and install a 30-second external heartbeat timer
+   per the [service discovery protocol](spec/service-discovery-protocol.md):
 
 ```sh
 curl -fsS --cacert private/moe/snapshot-ca.pem --cert private/moe/probe.pem \
   --key private/moe/probe.pem https://10.24.0.11:9443/snapshot | jq '.sample.instance_id'
 ```
-
-### Optional zero-host-TUN EasyTier mesh across public networks
-
-When edge nodes sit across different cloud providers or regions without a shared
-VPC, use the standalone single-file EasyTier Compose templates instead of
-host-level VPN daemons. Each `docker-compose.easytier.yml` is self-contained
-(all services, networks and volumes included), so you can launch it directly
-with `-f docker-compose.easytier.yml` or paste it straight into 1Panel without
-combining it with `docker-compose.yml`. Both stacks avoid `network_mode: host`
-so neither host gains a TUN device or altered host routing tables, and both set
-`ET_PRIVATE_MODE=true` so the center's public `11010` listener never relays
-traffic for unrelated EasyTier virtual networks. Pick an uncommon RFC1918 subnet
-such as `10.219.48.0/24` to avoid colliding with cloud provider defaults.
-
-1. **Standalone center stack** ([deploy/compose/moe/docker-compose.easytier.yml](../deploy/compose/moe/docker-compose.easytier.yml)):
-   - `easytier` joins the `center` bridge with DNS aliases `moe` and `moe-next`,
-     creates a container-scoped TUN device inside its own isolated network
-     namespace (`10.219.48.1/24`), publishes `11010/udp` and `11010/tcp` for
-     incoming edge peers, and owns `moe`'s host-loopback bindings
-     (`127.0.0.1:8080`, `127.0.0.1:8081`).
-   - `moe` uses `network_mode: "service:easytier"` (without its own `ports` or
-     `networks`), so it can probe `https://10.219.48.x:9443/snapshot` over the
-     mesh while still reaching `victoriametrics:8428` and `postgres:5432`
-     through `center` bridge DNS.
-   - **Reachability scope**: because `moe` shares `easytier`'s network namespace
-     where `moe` binds `0.0.0.0:8080` and `0.0.0.0:8081`, any peer admitted to
-     this EasyTier network can reach `10.219.48.1:8080` and `10.219.48.1:8081`
-     directly over the mesh (not only via external Nginx). Keep
-     `ET_PRIVATE_MODE=true`, generate a dedicated 32-byte random
-     `EASYTIER_NETWORK_SECRET` (`openssl rand -hex 32`), admit only trusted Moe
-     edge nodes to this mesh, and keep admin authentication enforced by the
-     external gateway checks rather than relying on network isolation alone.
-   - Set `MOE_SECURITY__ALLOWED_CIDR=10.219.48.0/24`, `EASYTIER_NETWORK_NAME`
-     and `EASYTIER_NETWORK_SECRET` in `.env`, allow `11010/udp` and `11010/tcp`
-     on the center firewall, then validate and start:
-   ```sh
-   docker compose -f docker-compose.easytier.yml config --quiet
-   docker compose -f docker-compose.easytier.yml up -d
-   ```
-2. **Standalone edge node stack** ([deploy/compose/node/docker-compose.easytier.yml](../deploy/compose/node/docker-compose.easytier.yml)):
-   - `easytier` runs in pure userspace `--no-tun --no-listener` mode on the
-     `edge` bridge alongside `hitokoto-api`, `vmagent` and optional
-     `otel-collector`, with `ET_PRIVATE_MODE=true`, **no `/dev/net/tun`**,
-     **no `NET_ADMIN`**, **no `privileged`** and **no embedded Nginx**.
-   - Inject the exact same `EASYTIER_NETWORK_NAME` and `EASYTIER_NETWORK_SECRET`
-     as the center in `.env`, and set `EASYTIER_CENTER_PEER` (for example
-     `udp://<center-public-ip>:11010`).
-   - **Proxy reachability scope**: EasyTier's `-n <local_ip>/32-><virtual_ip>/32`
-     maps the **entire IP address** across all ports, not only TCP `9443`.
-     `EASYTIER_SNAPSHOT_LOCAL_IP` is required (Compose fails closed if unset)
-     and must point to a dedicated mTLS `/snapshot` proxy container IP on `edge`
-     that exposes **only** TCP `9443` (and rejects all other ports), never the
-     Docker bridge gateway or a multi-service host IP. Assign each node a unique
-     `EASYTIER_NODE_VIRTUAL_IP` (e.g. `10.219.48.11`).
-   - Issue the node certificate with private IP SAN `10.219.48.11` and enroll
-     its snapshot address as `10.219.48.11:9443`. Validate and start:
-   ```sh
-   docker compose -f docker-compose.easytier.yml config --quiet
-   docker compose -f docker-compose.easytier.yml up -d
-   ```
-
-### Enroll, approve and start writing
-
-In the admin console, create a pending node with the registered node ID,
-server ID, unique source ID, snapshot instance ID, address, certificate
-fingerprint, visibility, weight, region and change reason. Use
-`edge_push`. Alternatively, create a short-lived grant and follow
-[registration and heartbeat](spec/service-discovery-protocol.md). A
-one-time registration Bearer token belongs only on the registration call.
-
-Verify source ownership and absence of cloned counters before approving.
-Moe probes the snapshot during approval. Keep the node pending if the
-pin, IP SAN, instance or durable evidence differs. Once active, from the
-node directory start the agent and inspect the target.
-
-```sh
-docker compose up -d vmagent
-docker compose exec -T hitokoto-api curl -fsS http://127.0.0.1:8429/targets
-```
-
-The agent uses mTLS and Prometheus Remote Write 1.0. A gateway that also
-requires a dedicated write Bearer can use a separate protected token file
-and `-remoteWrite.bearerTokenFile=/run/identity/write-token` on vmagent.
-Never reuse a grant or the center's gateway key. The 15-second scrape
-passes only the ten accepted metric families through the write filter.
-The persistent queue is bounded at 2 GiB per destination. Alert on drops
-and backlog. Overflows and rejected writes can create permanent gaps.
-Keep the queue volume and destination stable during recovery.
-
-Install an external timer to POST a heartbeat every 30 seconds through the
-mTLS machine gateway. Use the current revision, a fresh idempotency key
-and the registered node and instance IDs as specified in the protocol.
-Neither vmagent nor the API sends these heartbeats. Check inventory,
-approval state and the latest heartbeat in the admin console.
 
 ### Configure Sentry and OTLP tracing
 
@@ -644,7 +773,7 @@ location / { return 404; }
   series through Moe's application write endpoint.
 - [ ] Verify alert rules in `vmalert` (`docker compose logs vmalert`) and confirm notification
   delivery to the real Alertmanager receiver with an approved test.
-  Tune the [seven alert rules](../deploy/grafana/README.md#enable-alerts).
+  Tune the [eight alert rules](../deploy/grafana/README.md#enable-alerts).
   Monitor evaluator and database availability from outside this stack.
 
 ## 6. Back up and rehearse recovery

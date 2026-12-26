@@ -5,6 +5,8 @@ internal:
   host: 0.0.0.0
   port: 8081
   allow_non_loopback: true
+ingest:
+  listen: 0.0.0.0:8082
 database: sqlite://moe.db
 logging:
   level: info
@@ -20,6 +22,7 @@ tsdb:
   receipt: /run/publication/confirmed.json
 security:
   origin: https://control.example.invalid
-  allowed_cidr: 10.24.0.0/16
+  # Optional: configure private CIDR(s) and probe CA only when managing central_scrape nodes.
+  # allowed_cidr: 10.24.0.0/16
   additional_cidrs: []
-  probe_ca: /run/identity/snapshot-ca.pem
+  # probe_ca: /run/identity/snapshot-ca.pem

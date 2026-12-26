@@ -1,19 +1,22 @@
 name: hitokoto-node
 
-# Standalone edge node stack with pure-userspace zero-TUN EasyTier mesh networking.
+# Standalone edge-push node stack with pure-userspace zero-TUN EasyTier port forwarding.
 # Usage (standalone single file, ready for 1Panel or direct Compose):
 #   docker compose -f docker-compose.easytier.yml config --quiet
 #   docker compose -f docker-compose.easytier.yml up -d
 #
-# Only `hitokoto-api` and `easytier` attach to the `edge` bridge; `vmagent` and
+# Only `hitokoto-api` attaches to the `edge` bridge; `easytier`, `vmagent` and
 # optional `otel-collector` share `hitokoto-api`'s private loopback.
-# EasyTier runs in `--no-tun --no-listener` mode (no `/dev/net/tun`, no `NET_ADMIN`,
-# no `privileged`, no `network_mode: host`, no embedded Nginx), with `ET_PRIVATE_MODE=true`.
-# `-n` maps every port on `EASYTIER_SNAPSHOT_LOCAL_IP` to `EASYTIER_NODE_VIRTUAL_IP`
-# (e.g. 10.219.48.11), so `EASYTIER_SNAPSHOT_LOCAL_IP` MUST be a dedicated mTLS
-# `/snapshot` proxy container IP exposing ONLY TCP 9443 (never a Docker bridge
-# gateway or multi-service host IP). Set `EASYTIER_NETWORK_NAME` and
-# `EASYTIER_NETWORK_SECRET` to match the center.
+# EasyTier runs in `--no-tun --no-listener --dhcp` mode (no `/dev/net/tun`, no
+# `NET_ADMIN`, no `privileged`, no `network_mode: host`, no `-n` subnet proxy,
+# zero inbound ports). `--dhcp` allocates a unique virtual IPv4 from the center's
+# mesh subnet so EasyTier v2.7.2 initializes its userspace TCP data plane
+# (`SmoltcpPlane`) required by `--port-forward` (operators may alternatively pass
+# `-i <unique-ip>/24`). It forwards `127.0.0.1:18082` over the encrypted private
+# mesh to the center's ingest listener (`<EASYTIER_CENTER_IP>:8082`). Both
+# `hitokoto-api` and `vmagent` push snapshots and metrics to
+# `http://127.0.0.1:18082` using `./private/moe.token`.
+# Requires `hitokoto/api:3.2.0+` once released for native `/ingest/v1/snapshot` push.
 services:
   hitokoto-api:
     image: docker.io/hitokoto/api:3.1.0-telemetry
@@ -28,6 +31,9 @@ services:
       HITOKOTO_SERVER__PORT: "8000"
       HITOKOTO_MANAGEMENT__ENABLED: "true"
       HITOKOTO_MANAGEMENT__PORT: "9108"
+      HITOKOTO_MANAGEMENT__PUSH_URL: http://127.0.0.1:${EASYTIER_LOCAL_INGEST_PORT:-18082}
+      HITOKOTO_MANAGEMENT__PUSH_TOKEN_FILE: /run/identity/moe.token
+      HITOKOTO_MANAGEMENT__PUSH_INTERVAL_SECS: ${HITOKOTO_MANAGEMENT__PUSH_INTERVAL_SECS:-6}
       # Preserve the image's reporting policy unless the operator overrides it.
       HITOKOTO_SENTRY__ENABLED:
       HITOKOTO_SENTRY__DSN:
@@ -37,6 +43,7 @@ services:
       HITOKOTO_TELEMETRY__SAMPLE_RATE: ${HITOKOTO_TELEMETRY__SAMPLE_RATE:-0.01}
     volumes:
       - api-data:/data
+      - ./private:/run/identity:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9108/metrics"]
       interval: 30s
@@ -44,13 +51,38 @@ services:
       retries: 3
       start_period: 60s
 
+  easytier:
+    image: easytier/easytier:v2.7.2
+    network_mode: "service:hitokoto-api"
+    restart: unless-stopped
+    depends_on:
+      - hitokoto-api
+    environment:
+      ET_NETWORK_NAME: ${EASYTIER_NETWORK_NAME:-hitokoto-moe}
+      ET_NETWORK_SECRET: ${EASYTIER_NETWORK_SECRET:?Set a strong EasyTier network secret}
+      ET_PRIVATE_MODE: "true"
+      ET_LATENCY_FIRST: "true"
+      ET_PEERS: ${EASYTIER_PEERS:?Set one or more comma-separated EasyTier peer URLs}
+      # Uncomment in strict NAT environments to disable direct P2P hole-punching and relay only.
+      # ET_DISABLE_P2P: "true"
+    command:
+      - --no-tun
+      - --no-listener
+      - --dhcp
+      - --hostname
+      - ${HITOKOTO_SERVER_ID:?Set a unique server ID}
+      - --port-forward
+      - tcp://127.0.0.1:${EASYTIER_LOCAL_INGEST_PORT:-18082}/${EASYTIER_CENTER_IP:-10.219.48.1}:8082
+
   vmagent:
     image: victoriametrics/vmagent:v1.122.0
     network_mode: "service:hitokoto-api"
     restart: unless-stopped
     depends_on:
       hitokoto-api:
-        condition: service_healthy
+        condition: service_started
+      easytier:
+        condition: service_started
     volumes:
       - ./vmagent.yml:/etc/vmagent/scrape.yml:ro
       - ./write-relabel.yml:/etc/vmagent/write.yml:ro
@@ -60,10 +92,8 @@ services:
       - -httpListenAddr=127.0.0.1:8429
       - -promscrape.config=/etc/vmagent/scrape.yml
       - -promscrape.noStaleMarkers
-      - -remoteWrite.url=${MOE_WRITE_URL:?Set the private HTTPS gateway URL}
-      - -remoteWrite.tlsCAFile=/run/identity/gateway-ca.pem
-      - -remoteWrite.tlsCertFile=/run/identity/node.crt
-      - -remoteWrite.tlsKeyFile=/run/identity/node.key
+      - -remoteWrite.url=http://127.0.0.1:${EASYTIER_LOCAL_INGEST_PORT:-18082}/ingest/v1/write
+      - -remoteWrite.bearerTokenFile=/run/identity/moe.token
       - -remoteWrite.forcePromProto
       - -remoteWrite.relabelConfig=/etc/vmagent/write.yml
       - -remoteWrite.maxRowsPerBlock=512
@@ -80,24 +110,6 @@ services:
     command: ["--config=/etc/otelcol/config.yml"]
     volumes:
       - ./otel-collector.yml:/etc/otelcol/config.yml:ro
-
-  easytier:
-    image: easytier/easytier:v2.7.2
-    networks: [edge]
-    restart: unless-stopped
-    environment:
-      ET_NETWORK_NAME: ${EASYTIER_NETWORK_NAME:-hitokoto-moe}
-      ET_NETWORK_SECRET: ${EASYTIER_NETWORK_SECRET:?Set a strong EasyTier network secret}
-      ET_PRIVATE_MODE: "true"
-    command:
-      - --no-tun
-      - --no-listener
-      - --hostname
-      - ${HITOKOTO_SERVER_ID:?Set a unique server ID}
-      - -p
-      - ${EASYTIER_CENTER_PEER:-udp://center.example.invalid:11010}
-      - -n
-      - ${EASYTIER_SNAPSHOT_LOCAL_IP:?Set the dedicated edge IP exposing only TCP 9443}/32->${EASYTIER_NODE_VIRTUAL_IP:-10.219.48.11}/32
 
 networks:
   edge:

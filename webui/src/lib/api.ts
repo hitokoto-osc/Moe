@@ -6,21 +6,26 @@ import {
     drainNode,
     editNode,
     issueNodeCertificate,
+    issueNodeToken,
     retireNode,
     resumeNode,
+    revokeNodeToken,
     rotateNode,
     type Approval,
     type Edit,
+    type EndpointMode,
     type Gap,
     type Group,
     type IssueRequest,
     type IssuedCertificate,
+    type IssuedToken,
     type Lifecycle,
     type Manual,
     type Mark,
     type Mode as CaptureMode,
     type Node,
     type Note,
+    type Preflight,
     type Receipt,
     type Retirement,
     type Role as SessionRole,
@@ -45,15 +50,18 @@ export type {
     Approval,
     CaptureMode,
     Edit,
+    EndpointMode,
     Gap as LedgerGap,
     Group as DiscoveryGroup,
     IssueRequest,
     IssuedCertificate,
+    IssuedToken,
     Lifecycle,
     Manual,
     Mark as Watermark,
     Node as NodeRow,
     Note,
+    Preflight,
     Receipt,
     Retirement,
     Rotation,
@@ -86,6 +94,7 @@ export enum Action {
     Edit = "edit",
     Approve = "approve",
     Rotate = "rotate",
+    RevokeToken = "revoke_token",
     Drain = "drain",
     Resume = "resume",
     Delete = "delete",
@@ -236,22 +245,107 @@ export async function issueNodeCertificateOnce(
     return data;
 }
 
+/**
+ * Directly invokes the one-time push token endpoint with a fresh Idempotency-Key.
+ * Callers must never cache the returned bearer token in TanStack Query or storage.
+ */
+export async function issueNodeTokenOnce(
+    node: Node,
+    body: Note,
+    csrf: string,
+): Promise<IssuedToken> {
+    const { data } = await issueNodeToken({
+        path: { id: node.node_id },
+        body,
+        headers: {
+            "X-CSRF-Token": csrf,
+            "Idempotency-Key": crypto.randomUUID(),
+            "If-Match": `"${node.revision}"`,
+        },
+        cache: "no-store",
+        throwOnError: true,
+    });
+    return data;
+}
+
 export const modeSchema = z.enum([Mode.EdgePush, Mode.CentralScrape]);
 
-export const createFormSchema = z.object({
-    node_id: identifierField("节点 ID"),
-    server_id: identifierField("服务 ID"),
-    source_id: identifierField("历史来源"),
-    snapshot_addr: snapshotAddrField,
-    instance_id: instanceIdField,
-    auth_fp: fingerprintField,
-    name: nonEmptyTrimmed(96, "名称"),
-    region: nonEmptyTrimmed(96, "区域"),
-    mode: modeSchema,
-    weight: weightField,
-    public: z.boolean(),
-    reason: reasonField,
-}) satisfies z.ZodType<Manual>;
+export const createFormSchema = z
+    .object({
+        node_id: identifierField("节点 ID"),
+        server_id: identifierField("服务 ID"),
+        source_id: identifierField("历史来源"),
+        snapshot_addr: z.string().trim(),
+        instance_id: z.string().trim(),
+        auth_fp: z.string().trim(),
+        name: nonEmptyTrimmed(96, "名称"),
+        region: nonEmptyTrimmed(96, "区域"),
+        mode: modeSchema,
+        weight: weightField,
+        public: z.boolean(),
+        reason: reasonField,
+    })
+    .superRefine((val, ctx) => {
+        if (val.mode === Mode.CentralScrape) {
+            const addrRes = snapshotAddrField.safeParse(val.snapshot_addr);
+            if (!addrRes.success) {
+                ctx.addIssue({
+                    code: "custom",
+                    path: ["snapshot_addr"],
+                    message:
+                        addrRes.error.issues[0]?.message ??
+                        "请填写私网快照地址",
+                });
+            }
+            const instRes = instanceIdField.safeParse(val.instance_id);
+            if (!instRes.success) {
+                ctx.addIssue({
+                    code: "custom",
+                    path: ["instance_id"],
+                    message:
+                        instRes.error.issues[0]?.message ?? "请填写实例 ID",
+                });
+            }
+            const fpRes = fingerprintField.safeParse(val.auth_fp);
+            if (!fpRes.success) {
+                ctx.addIssue({
+                    code: "custom",
+                    path: ["auth_fp"],
+                    message: fpRes.error.issues[0]?.message ?? "请填写证书指纹",
+                });
+            }
+        }
+    });
+
+export function toManualPayload(
+    value: z.infer<typeof createFormSchema>,
+): Manual {
+    const base = {
+        node_id: value.node_id,
+        server_id: value.server_id,
+        source_id: value.source_id,
+        name: value.name,
+        region: value.region,
+        mode: value.mode,
+        weight: value.weight,
+        public: value.public,
+        reason: value.reason,
+    };
+    if (value.mode === Mode.EdgePush) {
+        return {
+            ...base,
+            snapshot_addr: null,
+            instance_id: null,
+            auth_fp: null,
+        };
+    }
+    return {
+        ...base,
+        snapshot_addr: value.snapshot_addr,
+        instance_id: value.instance_id,
+        auth_fp: value.auth_fp,
+    };
+}
 
 export const editFormSchema = z.object({
     name: nonEmptyTrimmed(96, "名称"),
@@ -289,7 +383,11 @@ export type Mutation =
     | { action: Action.Approve; data: Approval }
     | { action: Action.Retire; data: Retirement }
     | { action: Action.Rotate; data: Rotation }
-    | { action: Action.Delete | Action.Drain | Action.Resume; data: Note };
+    | {
+          action:
+              Action.Delete | Action.Drain | Action.Resume | Action.RevokeToken;
+          data: Note;
+      };
 
 export async function commit(
     change: Mutation,
@@ -372,6 +470,15 @@ export async function commit(
         }
         case Action.Rotate: {
             const { data } = await rotateNode({
+                path,
+                body: change.data,
+                headers,
+                throwOnError: true,
+            });
+            return data;
+        }
+        case Action.RevokeToken: {
+            const { data } = await revokeNodeToken({
                 path,
                 body: change.data,
                 headers,

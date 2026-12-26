@@ -20,6 +20,7 @@ import {
     type Selection,
 } from "@/components/node-mutation-dialog";
 import { NodeRowItem } from "@/components/node-row-item";
+import { NodeTokenIssueDialog } from "@/components/node-token-issue-dialog";
 import {
     ALL_STATUS,
     StatusOverview,
@@ -56,7 +57,11 @@ import {
     watermarksQueryOptions,
     type NodeRow,
 } from "@/lib/api";
-import { formatClockTime, STATUS_LABELS } from "@/lib/format";
+import {
+    formatClockTime,
+    getEdgePushApproveBlocker,
+    STATUS_LABELS,
+} from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({ component: Dashboard });
@@ -67,6 +72,7 @@ function Dashboard() {
     const [edge, setEdge] = useState("");
     const [selection, setSelection] = useState<Selection>();
     const [issueTarget, setIssueTarget] = useState<NodeRow>();
+    const [tokenTarget, setTokenTarget] = useState<NodeRow>();
 
     const sessionQuery = useQuery(sessionQueryOptions());
     const nodesQuery = useQuery(nodesQueryOptions());
@@ -108,6 +114,11 @@ function Dashboard() {
         watermarksQuery.isFetching ||
         gapsQuery.isFetching ||
         targetsQuery.isFetching;
+
+    const latestSelectedNode = useMemo(() => {
+        if (!selection?.node) return undefined;
+        return nodes.find((n) => n.node_id === selection.node?.node_id);
+    }, [nodes, selection]);
 
     const filtered = useMemo(() => {
         const needle = query.trim().toLowerCase();
@@ -360,13 +371,23 @@ function Dashboard() {
                                                 node={node}
                                                 canWrite={canWrite}
                                                 canIssueCert={canIssueCert}
-                                                onAction={(target, action) =>
+                                                onAction={(target, action) => {
+                                                    if (
+                                                        action ===
+                                                            Action.Approve &&
+                                                        getEdgePushApproveBlocker(
+                                                            target,
+                                                        ) !== null
+                                                    ) {
+                                                        return;
+                                                    }
                                                     setSelection({
                                                         node: target,
                                                         action,
-                                                    })
-                                                }
+                                                    });
+                                                }}
                                                 onIssueCert={setIssueTarget}
+                                                onIssueToken={setTokenTarget}
                                             />
                                         </motion.div>
                                     ))}
@@ -419,6 +440,7 @@ function Dashboard() {
             {selection && user && (
                 <NodeMutationDialog
                     selection={selection}
+                    latestNode={latestSelectedNode}
                     caIssuerEnabled={user.ca_issuer_enabled}
                     csrf={user.csrf_token}
                     onClose={() => setSelection(undefined)}
@@ -430,6 +452,14 @@ function Dashboard() {
                     node={issueTarget}
                     csrf={user.csrf_token}
                     onClose={() => setIssueTarget(undefined)}
+                />
+            )}
+
+            {tokenTarget && user && canWrite && (
+                <NodeTokenIssueDialog
+                    node={tokenTarget}
+                    csrf={user.csrf_token}
+                    onClose={() => setTokenTarget(undefined)}
                 />
             )}
         </div>

@@ -10,12 +10,17 @@ services:
     ports:
       - "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080"
       - "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081"
+      - "127.0.0.1:${MOE_INGEST_PORT:-8082}:8082"
     restart: unless-stopped
     stop_grace_period: 60s
     depends_on: [victoriametrics]
     environment:
+      MOE_INGEST__LISTEN: ${MOE_INGEST__LISTEN:-0.0.0.0:8082}
+      MOE_INGEST__ORIGIN_KEY:
       MOE_SECURITY__ORIGIN: ${MOE_SECURITY__ORIGIN:-${MOE_NEXT_SECURITY__ORIGIN:-${ADMIN_ORIGIN:?Configure the HTTPS admin origin}}}
-      MOE_SECURITY__ALLOWED_CIDR: ${MOE_SECURITY__ALLOWED_CIDR:-${MOE_NEXT_SECURITY__ALLOWED_CIDR:-${NODE_CIDR:?Set the private IPv4 network}}}
+      MOE_SECURITY__ALLOWED_CIDR:
+      MOE_NEXT_SECURITY__ALLOWED_CIDR:
+      NODE_CIDR:
     volumes:
       - moe-data:/data
       - ./moe.yml:/data/config.yml:ro

@@ -601,7 +601,13 @@ class Startup(Certificates, unittest.TestCase):
         self.check("MOE_LOGGING__LEVEL", MOE_NEXT_LOGGING__LEVEL="redaction-marker")
         self.check("MOE_PROBE_CA_PEM", MOE_NEXT_PROBE_CA_PEM="redaction-marker")
         self.check("MOE_SECURITY__ORIGIN", MOE_NEXT_SECURITY__ORIGIN="redaction-marker")
-        self.check(MOE_PUBLIC_PORT="8080", MOE_CONTROL_PORT="8081", MOE_WRITE_URL=ORIGIN)
+        self.check(
+            MOE_PUBLIC_PORT="8080",
+            MOE_CONTROL_PORT="8081",
+            MOE_INGEST_PORT="8082",
+            MOE_WRITE_URL=ORIGIN,
+            MOE_PUSH_URL=ORIGIN,
+        )
 
     def test_migration_url_fallback(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_")}

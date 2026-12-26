@@ -23,7 +23,9 @@ use moe_env::PREFIX as ENV_PREFIX;
 enum ComposeVariable {
     PublicPort,
     ControlPort,
+    IngestPort,
     WriteUrl,
+    PushUrl,
 }
 
 #[derive(Clone, Copy, EnumString, IntoStaticStr, strum::EnumMessage)]

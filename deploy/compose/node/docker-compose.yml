@@ -1,6 +1,8 @@
 name: hitokoto-node
 
-# Only the API owns the bridge interface. Sidecars share its private loopback.
+# Minimalist edge-push dual-container stack (public CDN or private LAN push).
+# Only `hitokoto-api` owns the bridge interface. Sidecars share its private loopback.
+# Requires `hitokoto/api:3.2.0+` once released for native `/ingest/v1/snapshot` push.
 services:
   hitokoto-api:
     image: docker.io/hitokoto/api:3.1.0-telemetry
@@ -15,6 +17,9 @@ services:
       HITOKOTO_SERVER__PORT: "8000"
       HITOKOTO_MANAGEMENT__ENABLED: "true"
       HITOKOTO_MANAGEMENT__PORT: "9108"
+      HITOKOTO_MANAGEMENT__PUSH_URL: ${MOE_PUSH_URL:?Set the Moe ingest origin URL}
+      HITOKOTO_MANAGEMENT__PUSH_TOKEN_FILE: /run/identity/moe.token
+      HITOKOTO_MANAGEMENT__PUSH_INTERVAL_SECS: ${HITOKOTO_MANAGEMENT__PUSH_INTERVAL_SECS:-6}
       # Preserve the image's reporting policy unless the operator overrides it.
       HITOKOTO_SENTRY__ENABLED:
       HITOKOTO_SENTRY__DSN:
@@ -24,6 +29,7 @@ services:
       HITOKOTO_TELEMETRY__SAMPLE_RATE: ${HITOKOTO_TELEMETRY__SAMPLE_RATE:-0.01}
     volumes:
       - api-data:/data
+      - ./private:/run/identity:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9108/metrics"]
       interval: 30s
@@ -37,7 +43,7 @@ services:
     restart: unless-stopped
     depends_on:
       hitokoto-api:
-        condition: service_healthy
+        condition: service_started
     volumes:
       - ./vmagent.yml:/etc/vmagent/scrape.yml:ro
       - ./write-relabel.yml:/etc/vmagent/write.yml:ro
@@ -47,10 +53,8 @@ services:
       - -httpListenAddr=127.0.0.1:8429
       - -promscrape.config=/etc/vmagent/scrape.yml
       - -promscrape.noStaleMarkers
-      - -remoteWrite.url=${MOE_WRITE_URL:?Set the private HTTPS gateway URL}
-      - -remoteWrite.tlsCAFile=/run/identity/gateway-ca.pem
-      - -remoteWrite.tlsCertFile=/run/identity/node.crt
-      - -remoteWrite.tlsKeyFile=/run/identity/node.key
+      - -remoteWrite.url=${MOE_PUSH_URL:?Set the Moe ingest origin URL}/ingest/v1/write
+      - -remoteWrite.bearerTokenFile=/run/identity/moe.token
       - -remoteWrite.forcePromProto
       - -remoteWrite.relabelConfig=/etc/vmagent/write.yml
       - -remoteWrite.maxRowsPerBlock=512

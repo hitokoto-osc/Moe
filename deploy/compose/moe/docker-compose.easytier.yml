@@ -10,11 +10,12 @@ name: moe
 # container without modifying host interfaces or host routing tables.
 # `ET_PRIVATE_MODE=true` prevents the public `11010` listener from relaying
 # unrelated EasyTier networks. `moe` shares `easytier`'s namespace (preserving
-# `moe` and `moe-next` DNS aliases on `center`) to probe edge nodes over the
-# private RFC1918 mesh (example: 10.219.48.0/24) while still resolving
+# `moe` and `moe-next` DNS aliases on `center`), exposing `:8082` to edge nodes
+# over the private RFC1918 mesh (`10.219.48.1:8082`) for `--port-forward` push
+# (and optionally probing `central_scrape` nodes) while still resolving
 # `victoriametrics` and `postgres` over `center` bridge DNS.
-# Because `moe` shares this namespace (`0.0.0.0:8080` and `0.0.0.0:8081`), only
-# admit trusted Moe edge nodes to this private mesh.
+# Because `moe` shares this namespace (`0.0.0.0:8080`, `0.0.0.0:8081` and
+# `0.0.0.0:8082`), only admit trusted Moe edge nodes to this private mesh.
 services:
   easytier:
     image: easytier/easytier:v2.7.2
@@ -24,6 +25,7 @@ services:
     ports:
       - "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080"
       - "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081"
+      - "127.0.0.1:${MOE_INGEST_PORT:-8082}:8082"
       - "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/udp"
       - "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/tcp"
     cap_add:
@@ -35,6 +37,8 @@ services:
       ET_NETWORK_NAME: ${EASYTIER_NETWORK_NAME:-hitokoto-moe}
       ET_NETWORK_SECRET: ${EASYTIER_NETWORK_SECRET:?Set a strong EasyTier network secret}
       ET_PRIVATE_MODE: "true"
+      ET_LATENCY_FIRST: "true"
+      ET_PEERS:
     command:
       - --hostname
       - moe-center
@@ -52,8 +56,12 @@ services:
     stop_grace_period: 60s
     depends_on: [victoriametrics, easytier]
     environment:
+      MOE_INGEST__LISTEN: ${MOE_INGEST__LISTEN:-0.0.0.0:8082}
+      MOE_INGEST__ORIGIN_KEY:
       MOE_SECURITY__ORIGIN: ${MOE_SECURITY__ORIGIN:-${MOE_NEXT_SECURITY__ORIGIN:-${ADMIN_ORIGIN:?Configure the HTTPS admin origin}}}
-      MOE_SECURITY__ALLOWED_CIDR: ${MOE_SECURITY__ALLOWED_CIDR:-${MOE_NEXT_SECURITY__ALLOWED_CIDR:-${NODE_CIDR:?Set the private IPv4 network}}}
+      MOE_SECURITY__ALLOWED_CIDR:
+      MOE_NEXT_SECURITY__ALLOWED_CIDR:
+      NODE_CIDR:
     volumes:
       - moe-data:/data
       - ./moe.yml:/data/config.yml:ro

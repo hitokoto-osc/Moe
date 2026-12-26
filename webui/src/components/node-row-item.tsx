@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
     Activity,
     AlertTriangle,
+    CheckCircle2,
     ChevronDown,
     Clock,
     Globe,
     KeyRound,
     Lock,
+    Send,
     Server,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -24,12 +26,15 @@ import {
     TooltipContent,
     TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { Action, Status, type NodeRow } from "@/lib/api";
+import { Action, Mode, Status, type NodeRow } from "@/lib/api";
 import {
     ACTION_TITLES,
-    ACTIONS_BY_STATUS,
     formatAbsoluteTime,
+    formatInteger,
     formatRelativeTime,
+    getEdgePushApproveBlocker,
+    getNodeActions,
+    isPreflightFresh,
     MODE_LABELS,
     STATUS_LABELS,
     STATUS_STYLES,
@@ -93,7 +98,15 @@ function MonoCopyField({
     );
 }
 
-function HeartbeatIndicator({ node }: { node: NodeRow }) {
+function LivenessIndicator({
+    node,
+    nowSec,
+    approveBlocker,
+}: {
+    node: NodeRow;
+    nowSec: number;
+    approveBlocker: string | null;
+}) {
     if (node.state === Status.Retired) {
         return (
             <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -102,6 +115,7 @@ function HeartbeatIndicator({ node }: { node: NodeRow }) {
             </span>
         );
     }
+    const isEdgePush = node.mode === Mode.EdgePush;
     if (node.offline) {
         return (
             <Badge
@@ -109,11 +123,51 @@ function HeartbeatIndicator({ node }: { node: NodeRow }) {
                 className="gap-1 border-transparent bg-[var(--status-offline-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-offline-fg)]"
             >
                 <AlertTriangle className="size-3" />
-                心跳超时
+                {isEdgePush ? "推送超时" : "探测超时"}
             </Badge>
         );
     }
-    if (node.heartbeat_at) {
+    if (isEdgePush) {
+        if (node.state === Status.Pending && node.preflight) {
+            const ready = approveBlocker === null;
+            const fresh = isPreflightFresh(node.preflight.seen_at, nowSec);
+            const label = ready
+                ? "预检就绪"
+                : node.preflight.pending_import
+                  ? "历史导入中"
+                  : !fresh
+                    ? "预检过期"
+                    : "预检未通过";
+            return (
+                <span
+                    className={cn(
+                        "inline-flex items-center gap-1.5 text-xs font-medium",
+                        ready
+                            ? "text-[var(--status-active-fg)]"
+                            : "text-[var(--status-pending-fg)]",
+                    )}
+                >
+                    <Send className="size-3.5" />
+                    {label}
+                </span>
+            );
+        }
+        if (node.last_report_at) {
+            return (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--status-active-fg)]">
+                    <Activity className="size-3.5" />
+                    推送正常
+                </span>
+            );
+        }
+        return (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Clock className="size-3.5" />
+                等待推送
+            </span>
+        );
+    }
+    if (node.heartbeat_at || node.last_ok) {
         return (
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--status-active-fg)]">
                 <Activity className="size-3.5" />
@@ -124,7 +178,7 @@ function HeartbeatIndicator({ node }: { node: NodeRow }) {
     return (
         <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <Clock className="size-3.5" />
-            等待心跳
+            等待探测
         </span>
     );
 }
@@ -135,18 +189,44 @@ export function NodeRowItem({
     canIssueCert,
     onAction,
     onIssueCert,
+    onIssueToken,
 }: {
     node: NodeRow;
     canWrite: boolean;
     canIssueCert: boolean;
     onAction: (node: NodeRow, action: Action) => void;
     onIssueCert: (node: NodeRow) => void;
+    onIssueToken: (node: NodeRow) => void;
 }) {
     const [open, setOpen] = useState(false);
+    const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
     const statusStyle = STATUS_STYLES[node.state];
-    const nodeActions = ACTIONS_BY_STATUS[node.state];
+    const isEdgePush = node.mode === Mode.EdgePush;
+    const nodeActions = getNodeActions(node);
     const showIssueCert =
-        canWrite && canIssueCert && node.state !== Status.Retired;
+        canWrite &&
+        canIssueCert &&
+        !isEdgePush &&
+        node.state !== Status.Retired;
+    const showIssueToken =
+        canWrite && isEdgePush && node.state !== Status.Retired;
+    const preflight = node.preflight;
+
+    useEffect(() => {
+        if (!isEdgePush || node.state !== Status.Pending || !preflight) {
+            return;
+        }
+        setNowSec(Math.floor(Date.now() / 1000));
+        const timer = window.setInterval(() => {
+            setNowSec(Math.floor(Date.now() / 1000));
+        }, 1000);
+        return () => window.clearInterval(timer);
+    }, [isEdgePush, node.state, preflight]);
+
+    const preflightFresh = preflight
+        ? isPreflightFresh(preflight.seen_at, nowSec)
+        : false;
+    const approveBlocker = getEdgePushApproveBlocker(node, nowSec);
 
     return (
         <Collapsible open={open} onOpenChange={setOpen} className="border-t">
@@ -197,7 +277,13 @@ export function NodeRowItem({
 
                     <div className="hidden w-40 shrink-0 md:block">
                         <div className="truncate font-mono text-xs text-foreground">
-                            {node.snapshot_addr}
+                            {isEdgePush
+                                ? node.state === Status.Pending
+                                    ? preflight
+                                        ? "已收首包预检"
+                                        : "待签发令牌推送"
+                                    : "Token 主动推送"
+                                : node.snapshot_addr || "—"}
                         </div>
                         <div className="mt-0.5 text-xs text-muted-foreground">
                             {MODE_LABELS[node.mode]}
@@ -205,7 +291,11 @@ export function NodeRowItem({
                     </div>
 
                     <div className="hidden w-28 shrink-0 sm:block">
-                        <HeartbeatIndicator node={node} />
+                        <LivenessIndicator
+                            node={node}
+                            nowSec={nowSec}
+                            approveBlocker={approveBlocker}
+                        />
                         <div className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
                             {node.version ? `v${node.version}` : "—"}
                         </div>
@@ -247,6 +337,109 @@ export function NodeRowItem({
                             className="overflow-hidden"
                         >
                             <div className="border-t border-dashed bg-muted/25 px-4 py-4 sm:px-5">
+                                {isEdgePush &&
+                                    node.state === Status.Pending && (
+                                        <div className="mb-3.5 rounded-lg border bg-card p-3 text-xs">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <span className="font-semibold text-foreground">
+                                                    待审批首包预检
+                                                </span>
+                                                {preflight ? (
+                                                    <Badge
+                                                        variant={
+                                                            approveBlocker ===
+                                                            null
+                                                                ? "outline"
+                                                                : "destructive"
+                                                        }
+                                                        className={cn(
+                                                            "gap-1 text-[11px]",
+                                                            approveBlocker ===
+                                                                null &&
+                                                                "border-transparent bg-[var(--status-active-bg)] text-[var(--status-active-fg)]",
+                                                        )}
+                                                    >
+                                                        {approveBlocker ===
+                                                        null ? (
+                                                            <CheckCircle2 className="size-3" />
+                                                        ) : (
+                                                            <AlertTriangle className="size-3" />
+                                                        )}
+                                                        {preflight.pending_import
+                                                            ? "历史导入未完成"
+                                                            : preflight.lifetime_all ==
+                                                                null
+                                                              ? "待首次落盘"
+                                                              : preflight.server_id !==
+                                                                  node.server_id
+                                                                ? "服务 ID 不一致"
+                                                                : node.instance_id &&
+                                                                    node.instance_id !==
+                                                                        preflight.instance_id
+                                                                  ? "实例 ID 不一致"
+                                                                  : preflightFresh
+                                                                    ? `30s 内新鲜（${formatRelativeTime(preflight.seen_at, nowSec)}）· 可审批`
+                                                                    : `预检已过期（${formatRelativeTime(preflight.seen_at, nowSec)}）`}
+                                                    </Badge>
+                                                ) : (
+                                                    <Badge
+                                                        variant="secondary"
+                                                        className="text-[11px]"
+                                                    >
+                                                        等待首包上报
+                                                    </Badge>
+                                                )}
+                                            </div>
+                                            {preflight ? (
+                                                <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                                                    <MonoCopyField
+                                                        label="preflight_instance_id"
+                                                        value={
+                                                            preflight.instance_id
+                                                        }
+                                                        truncate
+                                                    />
+                                                    <MonoCopyField
+                                                        label="preflight_server_id"
+                                                        value={
+                                                            preflight.server_id
+                                                        }
+                                                        truncate
+                                                    />
+                                                    <div className="flex flex-col gap-0.5">
+                                                        <span className="text-[11px] text-muted-foreground">
+                                                            历史累计
+                                                            (lifetime_all)
+                                                        </span>
+                                                        <span className="font-mono text-xs tabular-nums text-foreground">
+                                                            {preflight.lifetime_all !=
+                                                            null
+                                                                ? formatInteger(
+                                                                      preflight.lifetime_all,
+                                                                  )
+                                                                : "待首次落盘"}
+                                                        </span>
+                                                    </div>
+                                                    <TimeCell
+                                                        label="预检时间"
+                                                        value={
+                                                            preflight.seen_at
+                                                        }
+                                                    />
+                                                </div>
+                                            ) : (
+                                                <p className="mt-1.5 text-muted-foreground">
+                                                    请先点击下方「签发推送令牌」，在节点配置{" "}
+                                                    <code className="font-mono text-foreground">
+                                                        moe.token
+                                                    </code>{" "}
+                                                    启动推送，收到 30
+                                                    秒内有效预检后即可点击「批准接入」。
+                                                </p>
+                                            )}
+                                        </div>
+                                    )}
+
                                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                                     <div className="space-y-2.5">
                                         <div className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
@@ -300,15 +493,28 @@ export function NodeRowItem({
 
                                     <div className="space-y-2.5">
                                         <div className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
-                                            心跳与落盘状态
+                                            {isEdgePush
+                                                ? "推送与落盘状态"
+                                                : "探测与落盘状态"}
                                         </div>
                                         <div className="grid grid-cols-2 gap-2.5">
+                                            {isEdgePush ? (
+                                                <TimeCell
+                                                    label="最近推送"
+                                                    value={node.last_report_at}
+                                                />
+                                            ) : (
+                                                <TimeCell
+                                                    label="最近心跳"
+                                                    value={node.heartbeat_at}
+                                                />
+                                            )}
                                             <TimeCell
-                                                label="最近心跳"
-                                                value={node.heartbeat_at}
-                                            />
-                                            <TimeCell
-                                                label="快照成功"
+                                                label={
+                                                    isEdgePush
+                                                        ? "快照入库"
+                                                        : "最近探测"
+                                                }
                                                 value={node.last_ok}
                                             />
                                             <TimeCell
@@ -331,11 +537,23 @@ export function NodeRowItem({
                                             网络与身份标识
                                         </div>
                                         <div className="grid grid-cols-1 gap-2">
-                                            <MonoCopyField
-                                                label="私网快照地址"
-                                                value={node.snapshot_addr}
-                                                truncate
-                                            />
+                                            {isEdgePush ? (
+                                                <div className="flex flex-col gap-0.5">
+                                                    <span className="text-[11px] text-muted-foreground">
+                                                        接入方式
+                                                    </span>
+                                                    <span className="font-mono text-xs text-foreground">
+                                                        Bearer 推送令牌 (:8082
+                                                        /ingest/v1)
+                                                    </span>
+                                                </div>
+                                            ) : (
+                                                <MonoCopyField
+                                                    label="私网快照地址"
+                                                    value={node.snapshot_addr}
+                                                    truncate
+                                                />
+                                            )}
                                             <div className="grid grid-cols-2 gap-2">
                                                 <MonoCopyField
                                                     label="服务 ID"
@@ -355,22 +573,61 @@ export function NodeRowItem({
                                 <Separator className="my-3.5" />
 
                                 <div className="grid gap-2.5 sm:grid-cols-2">
-                                    <MonoCopyField
-                                        label="实例 ID"
-                                        value={node.instance_id}
-                                    />
-                                    <MonoCopyField
-                                        label="证书指纹 (SHA-256)"
-                                        value={node.auth_fp}
-                                    />
+                                    {node.instance_id ? (
+                                        <MonoCopyField
+                                            label="实例 ID"
+                                            value={node.instance_id}
+                                        />
+                                    ) : (
+                                        <div className="flex flex-col gap-0.5">
+                                            <span className="text-[11px] text-muted-foreground">
+                                                实例 ID
+                                            </span>
+                                            <span className="text-xs text-muted-foreground">
+                                                待首包审批后绑定
+                                            </span>
+                                        </div>
+                                    )}
+                                    {isEdgePush ? (
+                                        <div className="flex flex-col gap-0.5">
+                                            <span className="text-[11px] text-muted-foreground">
+                                                认证凭证
+                                            </span>
+                                            <span className="text-xs text-foreground">
+                                                一次性推送令牌（摘要不对外展示）
+                                            </span>
+                                        </div>
+                                    ) : (
+                                        <MonoCopyField
+                                            label="证书指纹 (SHA-256)"
+                                            value={node.auth_fp}
+                                        />
+                                    )}
                                 </div>
 
                                 {canWrite &&
                                     (nodeActions.length > 0 ||
-                                        showIssueCert) && (
+                                        showIssueCert ||
+                                        showIssueToken) && (
                                         <>
                                             <Separator className="my-3.5" />
                                             <div className="flex flex-wrap items-center gap-2">
+                                                {showIssueToken && (
+                                                    <Button
+                                                        type="button"
+                                                        size="sm"
+                                                        variant="secondary"
+                                                        onClick={() =>
+                                                            onIssueToken(node)
+                                                        }
+                                                    >
+                                                        <KeyRound className="size-3.5" />
+                                                        {node.state ===
+                                                        Status.Pending
+                                                            ? "签发推送令牌"
+                                                            : "轮换推送令牌"}
+                                                    </Button>
+                                                )}
                                                 {showIssueCert && (
                                                     <Button
                                                         type="button"
@@ -389,13 +646,20 @@ export function NodeRowItem({
                                                         action ===
                                                             Action.Retire ||
                                                         action ===
-                                                            Action.Delete;
+                                                            Action.Delete ||
+                                                        action ===
+                                                            Action.RevokeToken;
                                                     const isPrimary =
                                                         action ===
                                                             Action.Approve ||
                                                         action ===
                                                             Action.Resume;
-                                                    return (
+                                                    const blockedReason =
+                                                        action ===
+                                                        Action.Approve
+                                                            ? approveBlocker
+                                                            : null;
+                                                    const button = (
                                                         <Button
                                                             key={action}
                                                             type="button"
@@ -407,12 +671,26 @@ export function NodeRowItem({
                                                                       ? "destructive"
                                                                       : "outline"
                                                             }
-                                                            onClick={() =>
+                                                            disabled={
+                                                                blockedReason !==
+                                                                null
+                                                            }
+                                                            title={
+                                                                blockedReason ??
+                                                                undefined
+                                                            }
+                                                            onClick={() => {
+                                                                if (
+                                                                    blockedReason !==
+                                                                    null
+                                                                ) {
+                                                                    return;
+                                                                }
                                                                 onAction(
                                                                     node,
                                                                     action,
-                                                                )
-                                                            }
+                                                                );
+                                                            }}
                                                         >
                                                             {
                                                                 ACTION_TITLES[
@@ -421,6 +699,27 @@ export function NodeRowItem({
                                                             }
                                                         </Button>
                                                     );
+                                                    if (blockedReason) {
+                                                        return (
+                                                            <Tooltip
+                                                                key={action}
+                                                            >
+                                                                <TooltipTrigger
+                                                                    asChild
+                                                                >
+                                                                    <span className="inline-flex">
+                                                                        {button}
+                                                                    </span>
+                                                                </TooltipTrigger>
+                                                                <TooltipContent>
+                                                                    {
+                                                                        blockedReason
+                                                                    }
+                                                                </TooltipContent>
+                                                            </Tooltip>
+                                                        );
+                                                    }
+                                                    return button;
                                                 })}
                                             </div>
                                         </>

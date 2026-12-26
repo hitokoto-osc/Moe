@@ -857,6 +857,28 @@ class Push(Process):
         self.report(other, snapshot())
         self.change(NODES+"/n_02/approve", 2, self.approval, expected=409)
 
+    def test_pending_rekey_disposes_unapproved_candidate(self):
+        old = self.new_edge()
+        wrong = snapshot(2)
+        wrong["server_id"] = "tw01"
+        wrong["sample"]["sample_seq"] = 100
+        self.report(old, wrong)
+        note = dict(reason="correct candidate")
+        new = self.change(self.url+"/issue-token", 2, note)["token"]
+        self.assertIsNone(self.get(self.url)["preflight"])
+        self.assertIsNone(self.get(self.url)["last_report_at"])
+        self.report(new, snapshot())
+        self.assertEqual(self.get(self.url)["preflight"]["instance_id"], INSTANCE)
+        self.change(self.url+"/revoke-token", 3, note)
+        self.assertEqual(self.sql("SELECT count(*) FROM node_status_cache"), [(0,)])
+        fresh = self.change(self.url+"/issue-token", 4, note)["token"]
+        self.report(fresh, wrong)
+        self.change(self.url+"/approve", 5, self.approval)
+        self.assertEqual(self.get(self.url)["instance_id"], INSTANCE[::-1])
+        self.report(old, wrong, 401)
+        self.report(new, snapshot(), 401)
+        self.report(fresh, snapshot(), 409)
+
     def test_proof_rotation_and_replay_boundaries(self):
         token = self.new_edge()
         data = snapshot()
@@ -866,12 +888,17 @@ class Push(Process):
         self.assertIsNone(self.get(self.url)["preflight"])
         self.change(self.url + "/approve", 3, self.approval, expected=409)
         data["sample"]["sample_seq"] += 1
-        self.report(token, data, 403)
+        self.report(token, data, 401)
         self.report(new, data)
         self.change(self.url + "/approve", 3, self.approval)
         data["sample"]["sample_seq"] += 1
         self.report(new, data)
         self.change(self.url + "/drain", 4, dict(reason="maintenance"))
+        data["sample"]["sample_seq"] += 1
+        self.report(new, data)
+        # Simulate an old persisted proof while the in-memory slot is fresh.
+        self.sql("UPDATE node_status_cache SET preflight_seen_at=0")
+        self.change(self.url + "/resume", 5, dict(reason="ready"), expected=409)
         data["sample"]["sample_seq"] += 1
         self.report(new, data)
         self.change(self.url + "/resume", 5, dict(reason="ready"))

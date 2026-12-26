@@ -103,13 +103,8 @@ pub async fn writer(
                         Ok(t) => db.execute(&cmd, proof, t).await,
                         Err(e) => Err(e),
                     };
-                    if result.is_ok()
-                        && matches!(
-                            cmd.action,
-                            Action::RevokeToken(_) | Action::Delete(_) | Action::Retire(_)
-                        )
-                    {
-                        active.remove(&cmd.id);
+                    if let Ok(receipt) = &result {
+                        active.invalidate(&cmd.action, receipt);
                     }
                     if result.is_ok()
                         && !matches!(

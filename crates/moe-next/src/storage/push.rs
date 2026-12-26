@@ -36,9 +36,31 @@ impl Slots {
     fn get(&self, id: &NodeId) -> Option<Arc<Slot>> {
         self.0.read().ok()?.get(id).cloned()
     }
-    pub fn remove(&self, id: &NodeId) {
-        if let Ok(mut slots) = self.0.write() {
-            slots.remove(id);
+    pub fn invalidate(&self, action: &Action, receipt: &Receipt) {
+        if !matches!(
+            action,
+            Action::IssueToken(_) | Action::RevokeToken(_) | Action::Delete(_) | Action::Retire(_)
+        ) {
+            return;
+        }
+        let Ok(mut slots) = self.0.write() else {
+            return;
+        };
+        let Some(slot) = slots.get_mut(&receipt.node_id) else {
+            return;
+        };
+        // Replaying an old command cannot evict reports accepted after it.
+        if slot.revision.0 >= receipt.revision.0 {
+            return;
+        }
+        match receipt.state {
+            Lifecycle::Pending | Lifecycle::Retired => {
+                slots.remove(&receipt.node_id);
+            }
+            Lifecycle::Active | Lifecycle::Draining if matches!(action, Action::RevokeToken(_)) => {
+                Arc::make_mut(slot).peer = None;
+            }
+            _ => {}
         }
     }
     pub fn refresh(&self, n: &mut Node, now: i64) {
@@ -159,7 +181,9 @@ impl Writer {
         if !(now - 90..=now + 5).contains(&r.sampled) {
             return Err(Error::Invalid);
         }
-        let checkpoint = pending
+        // Pending approvals and draining resumes read proof inside the
+        // writer transaction. Never let batching age out a live proof.
+        let checkpoint = node.state != Lifecycle::Active
             || old.as_ref().is_none_or(|s| {
                 s.peer.is_none()
                     || s.revision != node.revision

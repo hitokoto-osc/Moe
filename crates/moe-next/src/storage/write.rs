@@ -245,11 +245,19 @@ async fn mutate(
             }
             if matches!(action, Action::RevokeToken(_) | Action::IssueToken(_)) {
                 use status::Column as S;
-                status::Entity::update_many()
-                    .filter(S::NodeId.eq(c.id.as_str()))
-                    .col_expr(S::PreflightSeenAt, Expr::val(None::<i64>))
-                    .exec(tx)
-                    .await?;
+                // Before approval this row belongs entirely to the old candidate.
+                // Keep the bound identity and cursor on all approved nodes.
+                if n.state == Lifecycle::Pending {
+                    status::Entity::delete_by_id(c.id.as_str().to_owned())
+                        .exec(tx)
+                        .await?;
+                } else {
+                    status::Entity::update_many()
+                        .filter(S::NodeId.eq(c.id.as_str()))
+                        .col_expr(S::PreflightSeenAt, Expr::val(None::<i64>))
+                        .exec(tx)
+                        .await?;
+                }
             }
             if matches!(
                 action,
@@ -260,7 +268,9 @@ async fn mutate(
             ) {
                 let mut revoke =
                     creds::Entity::update_many().filter(creds::Column::NodeId.eq(c.id.as_str()));
-                if matches!(action, Action::IssueToken(_)) {
+                // Only a bound instance may overlap credentials. A discarded
+                // candidate must never gain PRW access after the next approval.
+                if matches!(action, Action::IssueToken(_)) && n.state != Lifecycle::Pending {
                     revoke = revoke.filter(creds::Column::ExpiresAt.is_not_null());
                 }
                 revoke

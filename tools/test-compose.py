@@ -105,6 +105,7 @@ def check_easytier_stacks(node_base, node_et_stack, moe_base, moe_et_stack):
     assert node_et_stack["services"]["otel-collector"] == node_base["services"]["otel-collector"]
 
     et_api = node_et_stack["services"]["hitokoto-api"]
+    assert et_api["image"] == node_base["services"]["hitokoto-api"]["image"]
     base_api_env = {
         k: v
         for k, v in node_base["services"]["hitokoto-api"]["environment"].items()
@@ -241,7 +242,7 @@ def main():
     )
     assert edge["otel-collector"]["profiles"] == ["tracing"]
     assert center["postgres"]["profiles"] == ["postgres"]
-    assert edge["hitokoto-api"]["image"] == "docker.io/hitokoto/api:3.1.0-telemetry"
+    assert edge["hitokoto-api"]["image"] == "docker.io/hitokoto/api:3.2.0-telemetry"
     env_vars = edge["hitokoto-api"]["environment"]
     assert env_vars["HITOKOTO_SERVER__HOSTS"] == "0.0.0.0"
     assert env_vars["HITOKOTO_MANAGEMENT__PORT"] == "9108"

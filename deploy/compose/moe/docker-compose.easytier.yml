@@ -50,7 +50,7 @@ services:
       - tcp://0.0.0.0:11010
 
   moe:
-    image: ghcr.io/hitokoto-osc/moe:2.2.0
+    image: ghcr.io/hitokoto-osc/moe:2.3.0
     network_mode: "service:easytier"
     restart: unless-stopped
     stop_grace_period: 60s

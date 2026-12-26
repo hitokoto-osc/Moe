@@ -1,10 +1,8 @@
 # Deploy Moe and Hitokoto API
 
-The edge-push architecture (dedicated `:8082` ingest listener, one-click push
-tokens and dual-container node push) requires **Moe v2.3.0+** and
-**`hitokoto/api:3.2.0+`** once released. Until those images are published,
-build this checkout's Dockerfile for Moe (and `hitokoto-api` `main` for native
-snapshot push) when testing edge-push end to end. For production, use the
+Edge push requires **Moe v2.3.0 or later** and **Hitokoto API v3.2.0 or later**.
+The Compose files pin the center to `ghcr.io/hitokoto-osc/moe:2.3.0` and each
+node to `docker.io/hitokoto/api:3.2.0-telemetry`. For production, use the
 Compose files bundled with the deployed version.
 
 Use the [center stack](../deploy/compose/moe/) on a dedicated Linux host
@@ -219,7 +217,7 @@ write those directories. `--check-config` does not create them.
 
 ### Optional node signing with a dedicated intermediate CA
 
-The 2.2.0 image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
+The Moe image includes the [issuance API](spec/service-discovery-protocol.md#issue-a-node-certificate-once)
 and the one-time issuance modal in `/admin/ui/`. Leave `MOE_ISSUER_CA_PEM`
 unset for manual operation. This signing key is independent of the probe
 client identity and the gateway key. Those credentials are still required.
@@ -424,11 +422,10 @@ plus optional `otel-collector` with `--profile tracing`) with zero node mTLS
 certificates, zero external node Nginx for `/snapshot`, and zero host heartbeat
 scripts.
 
-`hitokoto-api` native snapshot push requires `hitokoto/api:3.2.0+` once
-released (the checked-in Compose file remains pinned to
-`docker.io/hitokoto/api:3.1.0-telemetry` until `3.2.0` is published). Both
-standard and `-telemetry` images report errors to the built-in Sentry project
-by default; OTLP tracing stays off until explicitly enabled.
+Native snapshot push requires Hitokoto API v3.2.0 or later. Both standard and
+`-telemetry` images report errors to the built-in Sentry project by default.
+The node templates use the `-telemetry` image for optional OTLP tracing,
+which stays off until explicitly enabled.
 
 ### Register the node and issue a push token
 

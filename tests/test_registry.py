@@ -85,6 +85,7 @@ class Process(unittest.TestCase):
         self.dir = Path(tmp.name)
         self.database = (self.postgres.create() if self.postgres else "sqlite://moe.db")
         self.public = port()
+        self.ingest = port()
         self.control = port()
         while self.public == self.control:
             self.control = port()
@@ -112,7 +113,12 @@ class Process(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_")}
         env.update(MOE_GATEWAY_KEY=self.key, MOE_PUBLIC__PORT=str(self.public),
                    MOE_INTERNAL__PORT=str(self.control),
+                   MOE_INGEST__LISTEN=f"127.0.0.1:{self.ingest}",
                    MOE_SECURITY__CENTRAL_FINGERPRINT=self.central)
+        if isinstance(self, (Registry, Issuance)):
+            certs = Certificates()
+            certs.make_issuer()
+            env.update(MOE_PROBE_PEM=certs.issuer, MOE_PROBE_CA_PEM=certs.chain)
         if self.issuer is not None:
             env["MOE_ISSUER_CA_PEM"] = self.issuer
         if self.fixture:
@@ -217,15 +223,36 @@ class Process(unittest.TestCase):
     def enrollment(self, **fields):
         e = dict(node_id="n01", name="Taipei 01", region="TW", server_id="tw01",
                  instance_id=INSTANCE, source_id="disk-01", snapshot_addr=self.addr,
-                 mode="edge_push", weight=1, public=True, reason="install")
+                 mode="central_scrape", weight=1, public=True, reason="install")
         return e | fields
+
+    def new_edge(self, node="n01"):
+        entry = self.enrollment(mode="edge_push", node_id=node, source_id="disk-" + node)
+        del entry["snapshot_addr"], entry["instance_id"]
+        self.change(NODES, 0, entry)
+        response = self.change(f"{NODES}/{node}/issue-token", 1, dict(reason="install"))
+        self.assertTrue(re.fullmatch(r"moe_nt_" + re.escape(node) + "_[a-f0-9]{64}", response["token"]))
+        digest = hashlib.sha256(response["token"].encode()).hexdigest()
+        self.assertTrue((digest, "push_token") in self.sql("SELECT auth_fp,kind FROM node_credentials"))
+        return response["token"]
+
+    def report(self, token, payload, expected=204, path="/ingest/v1/snapshot", **extra):
+        h = {"Authorization": "Bearer " + token, "Content-Type": "application/json"} | extra
+        conn = http.client.HTTPConnection("127.0.0.1", self.ingest, timeout=5)
+        try:
+            conn.request("POST", path, body=json.dumps(payload), headers=h)
+            res = conn.getresponse()
+            self.assertEqual(res.status, expected)
+            self.assertFalse(token.encode() in res.read())
+        finally:
+            conn.close()
 
     def manual(self, **fields):
         return dict(self.enrollment(**fields), auth_fp=self.fp)
 
 
 class Logging(Process):
-    ready = b"public and internal listeners ready"
+    ready = b"public, internal and ingest listeners ready"
 
     def start(self, **overrides):
         overrides.setdefault("MOE_LOGGING__FILE__ENABLED", "false")
@@ -277,15 +304,16 @@ class Registry(Process):
 
     def test_migration_roundtrip(self):
         self.stop()
-        self.migrate("up", 4)
-        self.migrate("up", 4)
+        self.migrate("up", 5)
+        self.migrate("up", 5)
+        self.migrate("down", 4)
         self.migrate("down", 3)
         self.migrate("down", 2)
         self.migrate("down", 1)
         self.migrate("down", 0)
-        self.migrate("up", 4)
+        self.migrate("up", 5)
         self.start()
-        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(4,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(5,)])
         if not self.postgres:
             tables = self.sql("PRAGMA table_list")
             self.assertEqual(sum(row[-1] for row in tables), 13)
@@ -333,6 +361,7 @@ class Registry(Process):
             return
         # Exercise upgrade of an existing v1 database with more than one replay window.
         self.stop()
+        self.migrate("down", 4)
         self.migrate("down", 3)
         self.migrate("down", 2)
         self.migrate("down", 1)
@@ -342,7 +371,7 @@ class Registry(Process):
                  "action,reason,before_revision,after_revision,receipt,committed_at "
                  "FROM command_log WHERE action='heartbeat'")
         self.start()
-        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(4,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(5,)])
         self.assertEqual(self.sql("SELECT action,count(*) FROM command_log GROUP BY action ORDER BY action"),
                          [("create", 1), ("heartbeat", 32)])
         self.assertEqual(self.get(NODES + "/n01")["revision"], 1)
@@ -358,7 +387,7 @@ class Registry(Process):
         self.start()
         self.assertEqual(self.get(NODES + "/n01")["state"], "retired")
         self.assertEqual(self.get(SD, role="central"), [])
-        self.assertEqual(self.get(SD, role="node"), [])
+        self.get(SD, role="node", expected=403)
         self.change(NODES, 0, self.manual(node_id="n02"), expected=400)
 
     def test_routes_auth_csrf_and_shell(self):
@@ -773,6 +802,141 @@ class Issuance(Certificates, Process):
             self.assertFalse(b"PRIVATE KEY" in check.stderr + check.stdout)
 
 
+class Push(Process):
+    url = NODES + "/n01"
+    approval = dict(reason="verified", source_verified=True)
+
+    def test_pending_bind_and_archive(self):
+        self.stop()
+        cfg = self.dir / "config.yml"
+        cfg.write_text("\n".join(line for line in cfg.read_text().splitlines() if "allowed_cidr:" not in line))
+        self.start()
+        self.change(NODES, 0, self.manual(mode="edge_push"), expected=400)
+        token = self.new_edge()
+        self.assertEqual(self.get(self.url)["instance_id"], "")
+        self.change(self.url + "/approve", 2, self.approval, expected=409)
+        first = snapshot(pending=True)
+        first["sample"].update(pending_import=True, lifetime=None, sample_seq=3)
+        self.report(token, first)
+        self.assertTrue(self.get(self.url)["preflight"]["pending_import"])
+        self.change(self.url + "/approve", 2, self.approval, expected=409)
+        data = snapshot()
+        self.report(token, data)
+        self.assertEqual(self.get(self.url)["preflight"]["lifetime_all"], 1000)
+        self.assertEqual(self.sql("SELECT count(*) FROM anchor_evidence"), [(0,)])
+        self.sql("UPDATE node_status_cache SET preflight_seen_at=0")
+        self.change(self.url + "/approve", 2, self.approval, expected=409)
+        data["sample"]["sample_seq"] = 5
+        self.report(token, data)
+        self.change(self.url + "/approve", 2, self.approval)
+        self.assertEqual(self.get(self.url)["instance_id"], INSTANCE)
+        self.assertEqual(self.get(SD, role="central"), [])
+        data["sample"]["sample_seq"] = 6
+        self.report(token, data)
+        self.report(token, data)
+        self.report(token, dict(data, version="3.2.9"), 409)
+        deadline = time.monotonic() + 12
+        while True:
+            live = self.get(STAT, public=True, role=None, expected=(200, 503))
+            if live.get("data", {}).get("children") == ["tw01"]:
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.25)
+        self.report(token, snapshot())
+        self.assertEqual(self.sql("SELECT count(*) FROM anchor_evidence"), [(12,)])
+        self.assertEqual(self.sql("SELECT last_sample_seq FROM node_status_cache"), [(6,)])
+        self.stop()
+        self.start()
+        self.report(token, dict(data, version="3.2.2"), 409)
+        data["sample"]["sample_seq"] = 7
+        self.report(token, data)
+        data["anchors"] = []
+        data["sample"]["instance_id"] = INSTANCE[::-1]
+        self.report(token, data, 409)
+        other = self.new_edge("n_02")
+        self.report(other, snapshot())
+        self.change(NODES+"/n_02/approve", 2, self.approval, expected=409)
+
+    def test_pending_rekey_disposes_unapproved_candidate(self):
+        old = self.new_edge()
+        wrong = snapshot(2)
+        wrong["server_id"] = "tw01"
+        wrong["sample"]["sample_seq"] = 100
+        self.report(old, wrong)
+        note = dict(reason="correct candidate")
+        new = self.change(self.url+"/issue-token", 2, note)["token"]
+        self.assertIsNone(self.get(self.url)["preflight"])
+        self.assertIsNone(self.get(self.url)["last_report_at"])
+        self.report(new, snapshot())
+        self.assertEqual(self.get(self.url)["preflight"]["instance_id"], INSTANCE)
+        self.change(self.url+"/revoke-token", 3, note)
+        self.assertEqual(self.sql("SELECT count(*) FROM node_status_cache"), [(0,)])
+        fresh = self.change(self.url+"/issue-token", 4, note)["token"]
+        self.report(fresh, wrong)
+        self.change(self.url+"/approve", 5, self.approval)
+        self.assertEqual(self.get(self.url)["instance_id"], INSTANCE[::-1])
+        self.report(old, wrong, 401)
+        self.report(new, snapshot(), 401)
+        self.report(fresh, snapshot(), 409)
+
+    def test_proof_rotation_and_replay_boundaries(self):
+        token = self.new_edge()
+        data = snapshot()
+        self.report(token, data)
+        self.change(self.url + "/rotate", 2, dict(reason="wrong kind", auth_fp=self.fp), expected=409)
+        new = self.change(self.url + "/issue-token", 2, dict(reason="replace"))["token"]
+        self.assertIsNone(self.get(self.url)["preflight"])
+        self.change(self.url + "/approve", 3, self.approval, expected=409)
+        data["sample"]["sample_seq"] += 1
+        self.report(token, data, 401)
+        self.report(new, data)
+        self.change(self.url + "/approve", 3, self.approval)
+        data["sample"]["sample_seq"] += 1
+        self.report(new, data)
+        self.change(self.url + "/drain", 4, dict(reason="maintenance"))
+        data["sample"]["sample_seq"] += 1
+        self.report(new, data)
+        # Simulate an old persisted proof while the in-memory slot is fresh.
+        self.sql("UPDATE node_status_cache SET preflight_seen_at=0")
+        self.change(self.url + "/resume", 5, dict(reason="ready"), expected=409)
+        data["sample"]["sample_seq"] += 1
+        self.report(new, data)
+        self.change(self.url + "/resume", 5, dict(reason="ready"))
+        self.assertFalse(self.get(self.url)["offline"])
+        data["sample"]["sample_seq"] += 1
+        data["sample"]["sampled_at_s"] += 120
+        self.report(new, data, 400)
+        data["sample"]["sampled_at_s"] -= 240
+        self.report(new, data, 400)
+        self.change(self.url, 6, dict(mode="central_scrape", reason="switch"), "PATCH", expected=400)
+
+    def test_isolation_and_rotation(self):
+        self.stop()
+        origin = secrets.token_hex(32)
+        self.start(MOE_INGEST__ORIGIN_KEY=origin)
+        token = self.new_edge()
+        headers = {"X-Moe-Origin-Key": origin}
+        data = snapshot()
+        for path in (NODES, SD, BEAT, "/internal/write", "/admin/ui/"):
+            self.report(token, data, 404, path, **headers)
+        self.req("POST", "/ingest/v1/snapshot", expected=404, data=data)
+        self.report(token, data, 401)
+        self.report("invalid", data, 401, **(headers | self.headers("node")))
+        self.report(token, data, **headers)
+        self.change(self.url+"/approve", 2, self.approval)
+        second = self.change(self.url+"/issue-token", 3, dict(reason="rotate"))["token"]
+        self.assertFalse(token == second)
+        self.assertEqual(self.sql("SELECT count(*) FROM node_credentials WHERE expires_at IS NOT NULL"), [(1,)])
+        self.assertTrue(abs(self.sql("SELECT MAX(expires_at) FROM node_credentials")[0][0] - time.time() - 300) < 10)
+        data["sample"]["sample_seq"] = 5
+        self.report(token, data, **headers)
+        self.report(second, data, **headers)
+        self.change(self.url+"/revoke-token", 4, dict(reason="revoke"))
+        for credential in (token, second):
+            self.report(credential, data, 401, **headers)
+        self.assertTrue(self.get(self.url)["offline"])
+
+
 class Preflight(Process):
     fixture = True
 
@@ -785,7 +949,7 @@ class Preflight(Process):
         self.change(url + "/approve", 1, approval, expected=409)
         self.write_snapshot(1, snapshot())
         self.change(url + "/approve", 1, approval, key="approval")
-        self.sql("UPDATE node_status_cache SET heartbeat_at=0")
+        self.sql("UPDATE node_status_cache SET last_ok=0")
         self.assertTrue(self.get(url)["offline"])
         edge = mode == "edge_push"
         target = "127.0.0.1:9108" if edge else self.addr
@@ -810,9 +974,6 @@ class Preflight(Process):
         self.assertEqual(self.change(url + "/approve", 1, approval, key="approval")["revision"], 2)
         self.assertEqual(self.sql("SELECT count(*) FROM command_log"), [(6,)])
         self.assertEqual(self.sql("SELECT count(*) FROM node_registry WHERE valid_to IS NULL"), [(1,)])
-
-    def test_edge(self):
-        self.exercise("edge_push")
 
     def test_central(self):
         self.exercise("central_scrape")
@@ -1042,6 +1203,12 @@ class Ledger(Process):
         (self.dir / "receipt.json").write_text(json.dumps(proof))
 
     def enroll(self):
+        payload = self.ledger_snapshot()
+        self.write_snapshot(1, payload)
+        self.change(NODES, 0, self.manual())
+        self.change(NODES+"/n01/approve", 1, dict(reason="verified", source_verified=True))
+
+    def ledger_snapshot(self):
         payload = snapshot()
         payload["anchors"] = [
             dict(instance_id=INSTANCE, generation=1, sample_seq=i+1, sampled_at_s=CUT+i*3600,
@@ -1050,21 +1217,54 @@ class Ledger(Process):
                               last_second=CUT+i*3600)) for i in range(9)]
         payload["sample"]["lifetime"] = vector(1080)
         payload["sample"]["process"] = vector(0)
-        self.write_snapshot(1, payload)
-        self.change(NODES, 0, self.manual())
-        self.change(NODES+"/n01/approve", 1, dict(reason="verified", source_verified=True))
+        return payload
+
+    def test_push_replays_twelve_anchors_after_six_hour_outage(self):
+        token = self.new_edge()
+        data = self.ledger_snapshot()
+        data["anchors"] = [dict(instance_id=INSTANCE, generation=1, sample_seq=i+1,
+            sampled_at_s=CUT+(i-3)*3600, pending_import=False,
+            process=vector(40+i*10), lifetime=vector(970+i*10),
+            durable=dict(generation=1, sequence=i+1, through_sample_seq=i+1,
+                         last_second=CUT+(i-3)*3600)) for i in range(12)]
+        self.report(token, data)
+        self.change(NODES+"/n01/approve", 2, dict(reason="verified", source_verified=True))
+        data["sample"]["sample_seq"] += 1
+        self.report(token, data)
+        self.assertEqual(self.sql("SELECT count(*) FROM anchor_evidence"), [(12,)])
+        self.stop()
+        # Simulate the enrollment history before the fixture's closed UTC hours.
+        self.sql(f"UPDATE node_registry SET valid_from={CUT-10800},valid_to={CUT-7200} WHERE revision=1")
+        self.sql(f"UPDATE node_registry SET valid_from={CUT-7200},valid_to={CUT-3600} WHERE revision=2")
+        self.sql(f"UPDATE node_registry SET valid_from={CUT-3600},active_at={CUT-3600} WHERE revision=3")
+        plan = dict(migration_id="push-replay", cutover=CUT, approved_by="reviewer",
+                    sources={"n01":"disk-n01"}, evidence_hash="d"*64)
+        baseline = self.cli("freeze", plan)
+        self.confirm(baseline)
+        first = self.cli("reconcile")
+        self.assertEqual(first["sealed_before"], CUT+3600)
+        self.vm.disconnected = False
+        self.confirm(first)
+        final = self.cli("reconcile")
+        self.assertEqual((final["sealed_before"], final["totals"]["all"]), (CUT+8*3600, 1080))
+        self.confirm(final)
+        self.assertEqual(self.cli("verify-recovery"), final)
 
     def test_remote_write(self):
-        self.enroll()
-        path = "/internal/write"
+        token = self.new_edge()
+        self.report(token, snapshot())
+        self.change(NODES+"/n01/approve", 2, dict(reason="verified", source_verified=True))
+        path = "/ingest/v1/write"
 
         def write(body, expected, role="node", fp=None):
             h = self.headers(role, fp=fp)
+            h["Authorization"] = "Bearer " + token
             h.update({"Content-Type": "application/x-protobuf", "Content-Encoding": "snappy",
                       "X-Prometheus-Remote-Write-Version": "0.1.0"})
-            conn = http.client.HTTPConnection("127.0.0.1", self.control, timeout=5)
+            internal = role == "central" or fp is not None
+            conn = http.client.HTTPConnection("127.0.0.1", self.control if internal else self.ingest, timeout=5)
             try:
-                conn.request("POST", path, body=body, headers=h)
+                conn.request("POST", "/internal/write" if internal else path, body=body, headers=h)
                 res = conn.getresponse()
                 res.read()
                 self.assertEqual(res.status, expected)

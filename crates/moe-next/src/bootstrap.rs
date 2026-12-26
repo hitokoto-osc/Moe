@@ -40,12 +40,15 @@ pub async fn run(s: Settings, probe: Probe) -> StartupResult<()> {
     .map_err(|_| Secret::GatewayKey.invalid())?;
     let public = bind(s.public.host, s.public.port, Field::Public).await?;
     let internal = bind(s.internal.host, s.internal.port, Field::Internal).await?;
+    let ingest = TcpListener::bind(s.ingest.listen)
+        .await
+        .map_err(|_| Field::Ingest.invalid())?;
     let (read, write) = storage::open(&s.database).await.map_err(|_| {
         Field::Database
             .problem("could not create the database directory, open or migrate the database, check connectivity and permissions")
     })?;
     let mut allowed = s.security.additional_cidrs;
-    allowed.push(s.security.allowed_cidr);
+    allowed.extend(s.security.allowed_cidr);
     let forwarder = crate::tsdb::Forwarder::new(&s.tsdb)?;
     let (registry, mut writer) =
         registry::writer(read.clone(), write, allowed, probe.clone()).await;
@@ -65,6 +68,10 @@ pub async fn run(s: Settings, probe: Probe) -> StartupResult<()> {
     for (listener, router) in [
         (public, http::public(view, ledger)),
         (
+            ingest,
+            http::ingest(registry.clone(), forwarder.clone(), s.ingest.origin_key),
+        ),
+        (
             internal,
             http::control(registry, gateway, forwarder, s.issuer),
         ),
@@ -76,7 +83,7 @@ pub async fn run(s: Settings, probe: Probe) -> StartupResult<()> {
                 .await
         });
     }
-    tracing::info!("public and internal listeners ready");
+    tracing::info!("public, internal and ingest listeners ready");
     let (mut success, writer_done) = tokio::select! {
         s=signal()=>(s.is_ok(),false),
         _=tasks.join_next()=>(false,false),

@@ -35,11 +35,37 @@ pub(super) async fn matches(
     use creds::Column as C;
     Ok(creds::Entity::find()
         .filter(C::NodeId.eq(id.as_str()))
+        .filter(C::Kind.eq(entity::CredentialKind::MtlsCert))
         .filter(C::AuthFp.eq(fp.as_str()))
         .filter(C::ExpiresAt.is_null().or(C::ExpiresAt.gt(now)))
         .one(db)
         .await?
         .is_some())
+}
+pub(super) fn preflight(row: &status::Model) -> Result<Option<Preflight>> {
+    let Some(seen_at) = row.preflight_seen_at else {
+        return Ok(None);
+    };
+    Ok(Some(Preflight {
+        seen_at,
+        server_id: row
+            .preflight_server_id
+            .clone()
+            .ok_or(Error::Unavailable)?
+            .try_into()?,
+        instance_id: row
+            .preflight_instance_id
+            .clone()
+            .ok_or(Error::Unavailable)?
+            .try_into()?,
+        pending_import: row.preflight_pending_import.ok_or(Error::Unavailable)? != 0,
+        lifetime_all: row
+            .preflight_lifetime_all
+            .as_ref()
+            .map(|s| s.parse())
+            .transpose()
+            .map_err(|_| Error::Unavailable)?,
+    }))
 }
 pub(super) fn decode(row: nodes::Model, health: Option<status::Model>) -> Result<Node> {
     let health = health.as_ref();
@@ -50,10 +76,21 @@ pub(super) fn decode(row: nodes::Model, health: Option<status::Model>) -> Result
         region: row.region.try_into()?,
         server_id: row.server_id.try_into()?,
         source_id: row.source_id.try_into()?,
-        instance_id: row.instance_id.try_into()?,
-        auth_fp: row.auth_fp.try_into()?,
-        snapshot_addr: row.snapshot_addr.parse().map_err(|_| Error::Unavailable)?,
-        mode: row.mode,
+        instance_id: row.instance_id.map(Instance::try_from).transpose()?,
+        auth_fp: row.auth_fp.map(Fingerprint::try_from).transpose()?,
+        endpoint: EndpointMode::parse(
+            row.mode,
+            row.snapshot_addr
+                .map(|s| s.parse())
+                .transpose()
+                .map_err(|_| Error::Unavailable)?,
+        )?,
+        preflight: health
+            .filter(|_| row.state == Lifecycle::Pending)
+            .map(preflight)
+            .transpose()?
+            .flatten(),
+        last_report_at: health.and_then(|h| h.last_report_at),
         weight: u16::try_from(row.weight)
             .ok()
             .and_then(std::num::NonZeroU16::new)
@@ -76,7 +113,11 @@ pub(super) fn decode(row: nodes::Model, health: Option<status::Model>) -> Result
         durable_at: health.and_then(|s| s.durable_at),
         offline: false,
     };
-    if row.metrics_target != node.target().to_string() {
+    if matches!(node.state, Lifecycle::Active | Lifecycle::Draining) && node.instance_id.is_none()
+        || (matches!(node.endpoint, EndpointMode::CentralScrape { .. })
+            && (node.auth_fp.is_none() || node.instance_id.is_none()))
+        || row.metrics_target != node.target().to_string()
+    {
         return Err(Error::Unavailable);
     }
     Ok(node)

@@ -8,19 +8,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 pub(crate) struct Memory {
     total: f64,
     free: f64,
     usage: f64,
 }
-#[derive(Deserialize, Serialize, Clone, Default, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, Default, ToSchema)]
 pub(crate) struct Hitokoto {
     category: Option<Vec<String>>,
     total: u64,
     last_updated: i64,
 }
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 pub(crate) struct ServerStatus {
     memory: Memory,
     load: [f64; 3],
@@ -63,7 +63,7 @@ fn five_minutes_map_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::
 }
 
 // Wide accumulators preserve exact sums across u64 peers.
-#[derive(Default, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
 pub(crate) struct Series<T = u128> {
     #[schema(schema_with = wide_counter_schema)]
     total: T,
@@ -87,7 +87,7 @@ impl Series {
         }
     }
 }
-#[derive(Default, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Default, Deserialize, Serialize, ToSchema)]
 pub(crate) struct All<T = u128> {
     #[serde(flatten)]
     #[schema(value_type = Series)]
@@ -95,14 +95,14 @@ pub(crate) struct All<T = u128> {
     #[schema(schema_with = five_minutes_map_schema)]
     five_minutes_map: [T; 5],
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Requests {
     all: All<u64>,
     hosts: Hosts,
 }
 
 // Host keys are operator-configured. Only declared public sites may leave the collector.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(from = "BTreeMap<String,Series<u64>>")]
 struct Hosts(BTreeMap<Site, Series<u64>>);
 impl From<BTreeMap<String, Series<u64>>> for Hosts {
@@ -118,10 +118,10 @@ impl From<BTreeMap<String, Series<u64>>> for Hosts {
         )
     }
 }
-#[derive(Deserialize)]
-pub(super) struct Peer {
+#[derive(Clone, Deserialize)]
+pub(crate) struct Peer {
     pub server_id: NodeId,
-    version: Version,
+    pub(crate) version: Version,
     server_status: ServerStatus,
     requests: Requests,
 }

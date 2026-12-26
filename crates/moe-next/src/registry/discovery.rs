@@ -20,14 +20,14 @@ pub fn targets(nodes: &[Node], edge: Option<&NodeId>) -> Vec<Group> {
         .iter()
         .filter(|n| matches!(n.state, Lifecycle::Active | Lifecycle::Draining))
         .filter(|n| match edge {
-            Some(id) => n.mode == Mode::EdgePush && &n.node_id == id,
-            None => n.mode == Mode::CentralScrape,
+            Some(id) => n.endpoint.mode() == Mode::EdgePush && &n.node_id == id,
+            None => n.endpoint.mode() == Mode::CentralScrape,
         })
         .map(|n| Group {
             targets: [n.target()],
             labels: Labels {
                 __meta_moe_node_id: n.node_id.clone(),
-                __meta_moe_mode: n.mode,
+                __meta_moe_mode: n.endpoint.mode(),
             },
         })
         .collect()

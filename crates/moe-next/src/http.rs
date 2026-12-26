@@ -1,6 +1,8 @@
 mod admin;
 mod auth;
 mod error;
+mod ingest;
+pub use ingest::router as ingest;
 mod openapi;
 mod public_v1;
 mod public_v2;

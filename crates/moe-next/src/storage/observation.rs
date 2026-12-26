@@ -24,7 +24,7 @@ pub(super) async fn record(db: &mut Writer, obs: &Observation) -> Result<()> {
         nodes::Entity::find_by_id((node.node_id.as_str().to_owned(), node.revision.0))
             .filter(nodes::Column::ValidTo.is_null())
             .filter(nodes::Column::State.is_in([Lifecycle::Active, Lifecycle::Draining]))
-            .filter(nodes::Column::InstanceId.eq(node.instance_id.as_str()));
+            .filter(nodes::Column::InstanceId.eq(node.instance()?.as_str()));
     if backend == DbBackend::Postgres {
         current = current.lock_exclusive();
     }
@@ -63,12 +63,16 @@ pub(super) async fn record(db: &mut Writer, obs: &Observation) -> Result<()> {
 
 // Compare the entire bounded batch before writing anything. A conflict still
 // commits the failure status, but never a partial set of anchors.
-async fn archive(tx: &DatabaseTransaction, node: &Node, anchors: &[Anchor]) -> Result<bool> {
+pub(super) async fn archive(
+    tx: &DatabaseTransaction,
+    node: &Node,
+    anchors: &[Anchor],
+) -> Result<bool> {
     if anchors.is_empty() {
         return Ok(true);
     }
     let id = node.node_id.as_str();
-    let instance = node.instance_id.as_str();
+    let instance = node.instance()?.as_str();
     let mut samples = BTreeMap::new();
     let mut proofs = BTreeMap::new();
     for anchor in anchors {

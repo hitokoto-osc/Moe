@@ -13,6 +13,7 @@ import {
     getNode,
     getSession,
     issueNodeCertificate,
+    issueNodeToken,
     listGaps,
     listNodes,
     listTargets,
@@ -20,6 +21,7 @@ import {
     type Options,
     resumeNode,
     retireNode,
+    revokeNodeToken,
     rotateNode,
 } from "../sdk.gen";
 import type {
@@ -50,6 +52,9 @@ import type {
     IssueNodeCertificateData,
     IssueNodeCertificateError,
     IssueNodeCertificateResponse,
+    IssueNodeTokenData,
+    IssueNodeTokenError,
+    IssueNodeTokenResponse,
     ListGapsData,
     ListGapsError,
     ListGapsResponse,
@@ -68,6 +73,9 @@ import type {
     RetireNodeData,
     RetireNodeError,
     RetireNodeResponse,
+    RevokeNodeTokenData,
+    RevokeNodeTokenError,
+    RevokeNodeTokenResponse,
     RotateNodeData,
     RotateNodeError,
     RotateNodeResponse,
@@ -347,6 +355,30 @@ export const issueNodeCertificateMutation = (
     return mutationOptions;
 };
 
+export const issueNodeTokenMutation = (
+    options?: Partial<Options<IssueNodeTokenData>>,
+): UseMutationOptions<
+    IssueNodeTokenResponse,
+    IssueNodeTokenError,
+    Options<IssueNodeTokenData>
+> => {
+    const mutationOptions: UseMutationOptions<
+        IssueNodeTokenResponse,
+        IssueNodeTokenError,
+        Options<IssueNodeTokenData>
+    > = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await issueNodeToken({
+                ...options,
+                ...fnOptions,
+                throwOnError: true,
+            });
+            return data;
+        },
+    };
+    return mutationOptions;
+};
+
 export const resumeNodeMutation = (
     options?: Partial<Options<ResumeNodeData>>,
 ): UseMutationOptions<
@@ -385,6 +417,30 @@ export const retireNodeMutation = (
     > = {
         mutationFn: async (fnOptions) => {
             const { data } = await retireNode({
+                ...options,
+                ...fnOptions,
+                throwOnError: true,
+            });
+            return data;
+        },
+    };
+    return mutationOptions;
+};
+
+export const revokeNodeTokenMutation = (
+    options?: Partial<Options<RevokeNodeTokenData>>,
+): UseMutationOptions<
+    RevokeNodeTokenResponse,
+    RevokeNodeTokenError,
+    Options<RevokeNodeTokenData>
+> => {
+    const mutationOptions: UseMutationOptions<
+        RevokeNodeTokenResponse,
+        RevokeNodeTokenError,
+        Options<RevokeNodeTokenData>
+    > = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await revokeNodeToken({
                 ...options,
                 ...fnOptions,
                 throwOnError: true,

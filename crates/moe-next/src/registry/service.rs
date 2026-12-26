@@ -22,6 +22,12 @@ pub fn now() -> Result<i64> {
 }
 
 enum Job {
+    Push(
+        NodeId,
+        Fingerprint,
+        Box<crate::collector::Report>,
+        oneshot::Sender<Result<()>>,
+    ),
     Settle(
         Box<crate::ledger::rollup::Batch>,
         oneshot::Sender<Result<crate::ledger::model::State>>,
@@ -41,10 +47,11 @@ pub struct Registry {
     probe: Probe,
     changes: watch::Receiver<u64>,
     inventory: Arc<ArcSwapOption<Inventory>>,
+    slots: crate::storage::Slots,
 }
 pub async fn writer(
     store: Reader,
-    mut db: impl RegistryWriter,
+    mut db: crate::storage::Writer,
     allowed: Vec<Ipv4Net>,
     probe: Probe,
 ) -> (Registry, JoinHandle<()>) {
@@ -55,9 +62,21 @@ pub async fn writer(
     ));
     let cache = inventory.clone();
     let reader = store.clone();
+    let slots = crate::storage::Slots::default();
+    let active = slots.clone();
     let worker = tokio::spawn(async move {
         while let Some(job) = rx.recv().await {
             match job {
+                Job::Push(id, fp, report, reply) => {
+                    let result = async {
+                        let t = now()?;
+                        let inventory = cache.load_full().ok_or(Error::Unavailable)?;
+                        let node = inventory.authorize_push(&id, &fp, t)?;
+                        db.push(&active, node, &fp, *report, t).await
+                    }
+                    .await;
+                    let _ = reply.send(result);
+                }
                 Job::Settle(batch, reply) => {
                     let result = match now() {
                         Ok(t) => db.settle(*batch, t).await,
@@ -66,7 +85,14 @@ pub async fn writer(
                     let _ = reply.send(result);
                 }
                 Job::Observe(obs, reply) => {
-                    let _ = reply.send(db.observe(&obs).await);
+                    // A report can have arrived after a timeout was queued.
+                    if obs.node.endpoint == EndpointMode::EdgePush
+                        && active.peer(&obs.node, obs.at).is_ok()
+                    {
+                        let _ = reply.send(Ok(()));
+                    } else {
+                        let _ = reply.send(db.observe(&obs).await);
+                    }
                 }
                 Job::Change { cmd, proof, reply } => {
                     let reload = !matches!(cmd.action, Action::Heartbeat(..) | Action::Grant(..));
@@ -77,6 +103,9 @@ pub async fn writer(
                         Ok(t) => db.execute(&cmd, proof, t).await,
                         Err(e) => Err(e),
                     };
+                    if let Ok(receipt) = &result {
+                        active.invalidate(&cmd.action, receipt);
+                    }
                     if result.is_ok()
                         && !matches!(
                             cmd.action,
@@ -99,6 +128,7 @@ pub async fn writer(
             queue,
             changes,
             inventory,
+            slots,
             allowed,
             probe,
         },
@@ -106,6 +136,25 @@ pub async fn writer(
     )
 }
 impl Registry {
+    pub(crate) async fn push(
+        &self,
+        id: NodeId,
+        fp: Fingerprint,
+        report: crate::collector::Report,
+    ) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.queue
+            .try_send(Job::Push(id, fp, Box::new(report), tx))
+            .map_err(|_| Error::Busy)?;
+        rx.await.map_err(|_| Error::Unavailable)?
+    }
+    pub(crate) fn pushed(
+        &self,
+        node: &Node,
+        t: i64,
+    ) -> std::result::Result<crate::collector::Peer, i64> {
+        self.slots.peer(node, t)
+    }
     pub async fn commit(
         &self,
         b: crate::ledger::rollup::Batch,
@@ -121,7 +170,10 @@ impl Registry {
         a.port() == 9443
             && self.allowed.iter().any(|net| {
                 net.contains(a.ip())
-                    && (a.ip().is_private() || (a.ip().is_loopback() && net.prefix_len() == 32))
+                    && (a.ip().is_private()
+                        || (self.probe.allows_fixture()
+                            && a.ip().is_loopback()
+                            && net.prefix_len() == 32))
             })
     }
     pub fn inventory(&self) -> Result<Arc<Inventory>> {
@@ -142,15 +194,17 @@ impl Registry {
         let t = now()?;
         let mut nodes = self.store.nodes().await?;
         for n in &mut nodes {
-            if (n.state != Lifecycle::Retired && !self.permits(n.snapshot_addr))
+            if (n.state != Lifecycle::Retired
+                && n.endpoint.address().is_some_and(|a| !self.permits(a)))
                 || n.revision.0 == 0
             {
                 return Err(Error::Unavailable);
             }
-            n.offline = t.saturating_sub(
-                n.heartbeat_at
-                    .unwrap_or(n.active_at.unwrap_or(n.valid_from)),
-            ) >= 90;
+            if n.endpoint == EndpointMode::EdgePush {
+                self.slots.refresh(n, t);
+            } else {
+                n.offline = n.last_ok.is_none_or(|ok| !(0..90).contains(&(t - ok)));
+            }
         }
         Ok(nodes)
     }
@@ -175,8 +229,19 @@ impl Registry {
     }
     pub async fn apply(&self, cmd: Command) -> Result<Receipt> {
         let proof = match &cmd.action {
-            Action::Create(e, ..) if !self.permits(e.snapshot_addr) => return Err(Error::Invalid),
+            Action::Create(e, ..) => {
+                if let Some(addr) = EndpointMode::parse(e.mode, e.snapshot_addr)?.address() {
+                    if !self.permits(addr) {
+                        return Err(Error::Invalid);
+                    }
+                    if !self.probe.enabled() {
+                        return Err(Error::Unavailable);
+                    }
+                }
+                None
+            }
             Action::Grant(g) if !self.permits(g.snapshot_addr) => return Err(Error::Invalid),
+            Action::Grant(_) if !self.probe.enabled() => return Err(Error::Unavailable),
             Action::Approve(_) | Action::Resume(_) => {
                 if let Some(receipt) = self.store.previous(&cmd).await? {
                     return Ok(receipt);
@@ -189,7 +254,10 @@ impl Registry {
                 }
                 let t = now()?;
                 node.change(&cmd.action, t)?;
-                Some(self.probe.check(&node, t).await?)
+                match node.endpoint {
+                    EndpointMode::CentralScrape { .. } => Some(self.probe.check(&node, t).await?),
+                    EndpointMode::EdgePush => None,
+                }
             }
             _ => None,
         };

@@ -17,6 +17,7 @@ semver = { version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 axum = "0.8"
 config = { version = "0.15", default-features = false, features = ["yaml"] }
+getrandom = "0.4"
 hex = "0.4"
 headers = "0.4"
 hmac = "0.12"

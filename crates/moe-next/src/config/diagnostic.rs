@@ -79,6 +79,11 @@ pub(crate) enum Field {
     )]
     Internal,
     #[strum(
+        serialize = "ingest.listen",
+        message = "expected an ingest IP address and nonzero port"
+    )]
+    Ingest,
+    #[strum(
         serialize = "internal.host",
         message = "expected a loopback IP, or an explicitly enabled private or wildcard bind address"
     )]
@@ -100,7 +105,7 @@ pub(crate) enum Field {
     Database,
     #[strum(
         serialize = "security",
-        message = "expected security settings with origin and allowed_cidr"
+        message = "expected security settings with an origin"
     )]
     Security,
     #[strum(

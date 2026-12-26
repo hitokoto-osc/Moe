@@ -105,6 +105,46 @@ impl TryFrom<i64> for Revision {
 }
 pub use entity::{AuditKind, Lifecycle, Mode};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum EndpointMode {
+    EdgePush,
+    CentralScrape {
+        #[schema(value_type=String)]
+        snapshot_addr: SocketAddrV4,
+    },
+}
+impl EndpointMode {
+    pub fn parse(mode: Mode, addr: Option<SocketAddrV4>) -> Result<Self> {
+        match (mode, addr) {
+            (Mode::EdgePush, None) => Ok(Self::EdgePush),
+            (Mode::CentralScrape, Some(snapshot_addr)) => Ok(Self::CentralScrape { snapshot_addr }),
+            _ => Err(Error::Invalid),
+        }
+    }
+    pub fn mode(self) -> Mode {
+        match self {
+            Self::EdgePush => Mode::EdgePush,
+            Self::CentralScrape { .. } => Mode::CentralScrape,
+        }
+    }
+    pub fn address(self) -> Option<SocketAddrV4> {
+        match self {
+            Self::EdgePush => None,
+            Self::CentralScrape { snapshot_addr } => Some(snapshot_addr),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, ToSchema)]
+pub struct Preflight {
+    pub instance_id: Instance,
+    pub server_id: NodeId,
+    pub pending_import: bool,
+    pub lifetime_all: Option<u64>,
+    pub seen_at: i64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Enrollment {
@@ -113,9 +153,9 @@ pub struct Enrollment {
     pub region: Label,
     pub server_id: NodeId,
     pub source_id: NodeId,
-    pub instance_id: Instance,
-    #[schema(value_type = String, example = "10.24.0.1:9443")]
-    pub snapshot_addr: SocketAddrV4,
+    pub instance_id: Option<Instance>,
+    #[schema(value_type = Option<String>, example = "10.24.0.1:9443")]
+    pub snapshot_addr: Option<SocketAddrV4>,
     pub mode: Mode,
     #[schema(value_type = u16, minimum = 1, maximum = 65535)]
     pub weight: NonZeroU16,
@@ -124,7 +164,7 @@ pub struct Enrollment {
 }
 #[derive(Deserialize, ToSchema)]
 pub struct Manual {
-    pub auth_fp: Fingerprint,
+    pub auth_fp: Option<Fingerprint>,
     #[serde(flatten)]
     pub enrollment: Enrollment,
 }
@@ -187,7 +227,9 @@ pub struct Rotation {
 #[derive(Serialize)]
 pub enum Action {
     Grant(Grant),
-    Create(Enrollment, Fingerprint, Option<Fingerprint>),
+    Create(Enrollment, Option<Fingerprint>, Option<Fingerprint>),
+    IssueToken(Rotation),
+    RevokeToken(Note),
     Heartbeat(Beat, Fingerprint),
     Patch(Edit),
     Approve(Approval),
@@ -211,7 +253,8 @@ impl Action {
             Self::Resume(n) => (Resume, &n.reason),
             Self::Retire(r) => (Retire, &r.reason),
             Self::Delete(n) => (Delete, &n.reason),
-            Self::Rotate(r) => (Rotate, &r.reason),
+            Self::Rotate(r) | Self::IssueToken(r) => (Rotate, &r.reason),
+            Self::RevokeToken(n) => (Rotate, &n.reason),
         }
     }
 }
@@ -261,6 +304,7 @@ pub struct Receipt {
 }
 
 #[derive(Clone, Serialize, ToSchema)]
+#[schema(as=NodeState)]
 pub struct Node {
     pub node_id: NodeId,
     pub revision: Revision,
@@ -268,11 +312,13 @@ pub struct Node {
     pub region: Label,
     pub server_id: NodeId,
     pub source_id: NodeId,
-    pub instance_id: Instance,
-    pub auth_fp: Fingerprint,
-    #[schema(value_type = String, example = "10.24.0.1:9443")]
-    pub snapshot_addr: SocketAddrV4,
-    pub mode: Mode,
+    #[serde(skip)]
+    pub instance_id: Option<Instance>,
+    #[serde(skip)]
+    pub auth_fp: Option<Fingerprint>,
+    pub endpoint: EndpointMode,
+    pub preflight: Option<Preflight>,
+    pub last_report_at: Option<i64>,
     #[schema(value_type = u16, minimum = 1, maximum = 65535)]
     pub weight: NonZeroU16,
     pub public: bool,
@@ -289,11 +335,51 @@ pub struct Node {
     pub durable_at: Option<i64>,
     pub offline: bool,
 }
+/// Preserve the flat display fields for the existing client. Unbound values
+/// render as empty strings. Push digests are never exposed as certificates.
+#[derive(Serialize, ToSchema)]
+#[schema(as=Node)]
+pub struct NodeDetail {
+    #[serde(flatten)]
+    node: Node,
+    mode: Mode,
+    snapshot_addr: String,
+    instance_id: String,
+    auth_fp: String,
+}
+impl From<Node> for NodeDetail {
+    fn from(node: Node) -> Self {
+        Self {
+            mode: node.endpoint.mode(),
+            snapshot_addr: node
+                .endpoint
+                .address()
+                .map(|a| a.to_string())
+                .unwrap_or_default(),
+            instance_id: node
+                .instance_id
+                .as_ref()
+                .map(|i| i.as_str().to_owned())
+                .unwrap_or_default(),
+            auth_fp: node
+                .auth_fp
+                .as_ref()
+                .filter(|_| node.endpoint != EndpointMode::EdgePush)
+                .map(|f| f.as_str().to_owned())
+                .unwrap_or_default(),
+            node,
+        }
+    }
+}
 impl Node {
+    pub fn instance(&self) -> Result<&Instance> {
+        self.instance_id.as_ref().ok_or(Error::Conflict)
+    }
+
     pub fn target(&self) -> SocketAddr {
-        match self.mode {
-            Mode::EdgePush => SocketAddr::from(([127, 0, 0, 1], 9108)),
-            Mode::CentralScrape => self.snapshot_addr.into(),
+        match self.endpoint {
+            EndpointMode::EdgePush => SocketAddr::from(([127, 0, 0, 1], 9108)),
+            EndpointMode::CentralScrape { snapshot_addr } => snapshot_addr.into(),
         }
     }
     pub fn receipt(&self) -> Receipt {
@@ -303,8 +389,14 @@ impl Node {
             state: self.state,
         }
     }
-    pub fn new(e: &Enrollment, fp: &Fingerprint, now: i64) -> Self {
-        Self {
+    pub fn new(e: &Enrollment, fp: Option<Fingerprint>, now: i64) -> Result<Self> {
+        let endpoint = EndpointMode::parse(e.mode, e.snapshot_addr)?;
+        if matches!(endpoint, EndpointMode::EdgePush) != fp.is_none()
+            || fp.is_some() != e.instance_id.is_some()
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
             node_id: e.node_id.clone(),
             revision: Revision(1),
             name: e.name.clone(),
@@ -312,9 +404,10 @@ impl Node {
             server_id: e.server_id.clone(),
             source_id: e.source_id.clone(),
             instance_id: e.instance_id.clone(),
-            auth_fp: fp.clone(),
-            snapshot_addr: e.snapshot_addr,
-            mode: e.mode,
+            auth_fp: fp,
+            endpoint,
+            preflight: None,
+            last_report_at: None,
             weight: e.weight,
             public: e.public,
             state: Lifecycle::Pending,
@@ -329,7 +422,7 @@ impl Node {
             last_error: None,
             durable_at: None,
             offline: false,
-        }
+        })
     }
     pub fn change(&mut self, action: &Action, now: i64) -> Result<()> {
         use Lifecycle::*;
@@ -352,7 +445,15 @@ impl Node {
                 self.state = Retired;
                 self.retired_at = Some(now);
             }
-            (_, Action::Rotate(r)) => self.auth_fp = r.auth_fp.clone(),
+            (_, Action::Rotate(r)) if self.endpoint != EndpointMode::EdgePush => {
+                self.auth_fp = Some(r.auth_fp.clone())
+            }
+            (_, Action::IssueToken(r)) if self.endpoint == EndpointMode::EdgePush => {
+                self.auth_fp = Some(r.auth_fp.clone())
+            }
+            (_, Action::RevokeToken(_)) if self.endpoint == EndpointMode::EdgePush => {
+                self.auth_fp = None
+            }
             (_, Action::Patch(e)) => {
                 self.name = e.name.clone();
                 self.region = e.region.clone();
@@ -365,4 +466,40 @@ impl Node {
         self.revision = Revision(self.revision.0.checked_add(1).ok_or(Error::Conflict)?);
         Ok(())
     }
+}
+
+const TOKEN_PREFIX: &str = "moe_nt_";
+#[derive(Serialize)]
+pub struct PushToken(zeroize::Zeroizing<String>);
+impl PushToken {
+    pub fn issue(id: &NodeId) -> Result<(Self, Fingerprint)> {
+        let mut random = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::fill(random.as_mut()).map_err(|_| Error::Unavailable)?;
+        let mut value = zeroize::Zeroizing::new(format!("{TOKEN_PREFIX}{}_", id.as_str()));
+        let suffix = zeroize::Zeroizing::new(hex::encode(random.as_ref()));
+        value.push_str(&suffix);
+        let hash = Fingerprint::hash(value.as_bytes());
+        Ok((Self(value), hash))
+    }
+    pub fn identify(raw: &str) -> Result<(NodeId, Fingerprint)> {
+        let (id, suffix) = raw
+            .strip_prefix(TOKEN_PREFIX)
+            .and_then(|v| v.rsplit_once('_'))
+            .ok_or(Error::Unauthorized)?;
+        if !identifier(id)
+            || suffix.len() != 64
+            || !suffix
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(Error::Unauthorized);
+        }
+        Ok((NodeId(id.to_owned()), Fingerprint::hash(raw.as_bytes())))
+    }
+}
+#[derive(Serialize, ToSchema)]
+pub struct IssuedToken {
+    pub receipt: Receipt,
+    #[schema(value_type=String)]
+    pub token: PushToken,
 }

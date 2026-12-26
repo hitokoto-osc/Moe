@@ -19,8 +19,17 @@ export type Edit = {
     weight: number;
 };
 
+export type EndpointMode =
+    | {
+          mode: "edge_push";
+      }
+    | {
+          mode: "central_scrape";
+          snapshot_addr: string;
+      };
+
 export type Enrollment = {
-    instance_id: Instance;
+    instance_id?: null | Instance;
     mode: Mode;
     name: Label;
     node_id: NodeId;
@@ -28,7 +37,7 @@ export type Enrollment = {
     reason: Reason;
     region: Label;
     server_id: NodeId;
-    snapshot_addr: string;
+    snapshot_addr?: string | null;
     source_id: NodeId;
     weight: number;
 };
@@ -90,6 +99,11 @@ export type IssuedCertificate = {
     receipt: Receipt;
 };
 
+export type IssuedToken = {
+    receipt: Receipt;
+    token: string;
+};
+
 export type Label = string;
 
 export type Labels = {
@@ -100,7 +114,7 @@ export type Labels = {
 export type Lifecycle = "pending" | "active" | "draining" | "retired";
 
 export type Manual = Enrollment & {
-    auth_fp: Fingerprint;
+    auth_fp?: null | Fingerprint;
 };
 
 export type Mark = {
@@ -121,34 +135,44 @@ export type Mark = {
 
 export type Mode = "edge_push" | "central_scrape";
 
-export type Node = {
+/**
+ * Preserve the flat display fields for the existing client. Unbound values
+ * render as empty strings. Push digests are never exposed as certificates.
+ */
+export type Node = NodeState & {
+    auth_fp: string;
+    instance_id: string;
+    mode: Mode;
+    snapshot_addr: string;
+};
+
+export type NodeId = string;
+
+export type NodeState = {
     active_at?: number | null;
-    auth_fp: Fingerprint;
     down_since?: number | null;
     drained_at?: number | null;
     durable_at?: number | null;
+    endpoint: EndpointMode;
     heartbeat_at?: number | null;
-    instance_id: Instance;
     last_error?: null | PollError;
     last_ok?: number | null;
-    mode: Mode;
+    last_report_at?: number | null;
     name: Label;
     node_id: NodeId;
     offline: boolean;
+    preflight?: null | Preflight;
     public: boolean;
     region: Label;
     retired_at?: number | null;
     revision: Revision;
     server_id: NodeId;
-    snapshot_addr: string;
     source_id: NodeId;
     state: Lifecycle;
     valid_from: number;
     version?: string | null;
     weight: number;
 };
-
-export type NodeId = string;
 
 export type Note = {
     reason: Reason;
@@ -160,6 +184,14 @@ export type PollError =
     | "identity"
     | "invalid_snapshot"
     | "evidence_conflict";
+
+export type Preflight = {
+    instance_id: Instance;
+    lifetime_all?: number | null;
+    pending_import: boolean;
+    seen_at: number;
+    server_id: NodeId;
+};
 
 export type Reason = string;
 
@@ -789,6 +821,80 @@ export type IssueNodeCertificateResponses = {
 export type IssueNodeCertificateResponse =
     IssueNodeCertificateResponses[keyof IssueNodeCertificateResponses];
 
+export type IssueNodeTokenData = {
+    body: Note;
+    headers: {
+        /**
+         * CSRF token from current session
+         */
+        "X-CSRF-Token": string;
+        /**
+         * Single-use command key. A replay never returns a private key.
+         */
+        "Idempotency-Key": CommandKey;
+        /**
+         * Expected node revision ETag
+         */
+        "If-Match": string;
+    };
+    path: {
+        /**
+         * Node identifier
+         */
+        id: NodeId;
+    };
+    query?: never;
+    url: "/admin/api/v1/nodes/{id}/issue-token";
+};
+
+export type IssueNodeTokenErrors = {
+    /**
+     * Invalid request or node identity
+     */
+    400: Failure;
+    /**
+     * Unauthorized
+     */
+    401: Failure;
+    /**
+     * Forbidden or invalid CSRF token
+     */
+    403: Failure;
+    /**
+     * Node not found
+     */
+    404: Failure;
+    /**
+     * Retired node or reused command key
+     */
+    409: Failure;
+    /**
+     * Stale revision, including a replay after successful issuance
+     */
+    412: Failure;
+    /**
+     * Missing precondition header
+     */
+    428: Failure;
+    /**
+     * Registry unavailable
+     */
+    503: Failure;
+};
+
+export type IssueNodeTokenError =
+    IssueNodeTokenErrors[keyof IssueNodeTokenErrors];
+
+export type IssueNodeTokenResponses = {
+    /**
+     * One-time push token and committed revision
+     */
+    200: IssuedToken;
+};
+
+export type IssueNodeTokenResponse =
+    IssueNodeTokenResponses[keyof IssueNodeTokenResponses];
+
 export type ResumeNodeData = {
     body: Note;
     headers: {
@@ -932,6 +1038,80 @@ export type RetireNodeResponses = {
 };
 
 export type RetireNodeResponse = RetireNodeResponses[keyof RetireNodeResponses];
+
+export type RevokeNodeTokenData = {
+    body: Note;
+    headers: {
+        /**
+         * CSRF token from current session
+         */
+        "X-CSRF-Token": string;
+        /**
+         * Idempotency key for command replay safety
+         */
+        "Idempotency-Key": CommandKey;
+        /**
+         * Expected node revision ETag
+         */
+        "If-Match": string;
+    };
+    path: {
+        /**
+         * Node identifier
+         */
+        id: NodeId;
+    };
+    query?: never;
+    url: "/admin/api/v1/nodes/{id}/revoke-token";
+};
+
+export type RevokeNodeTokenErrors = {
+    /**
+     * Invalid payload
+     */
+    400: Failure;
+    /**
+     * Unauthorized
+     */
+    401: Failure;
+    /**
+     * Forbidden or invalid CSRF token
+     */
+    403: Failure;
+    /**
+     * Node not found
+     */
+    404: Failure;
+    /**
+     * Conflict or invalid state transition
+     */
+    409: Failure;
+    /**
+     * Revision mismatch
+     */
+    412: Failure;
+    /**
+     * Missing precondition header
+     */
+    428: Failure;
+    /**
+     * Registry unavailable
+     */
+    503: Failure;
+};
+
+export type RevokeNodeTokenError =
+    RevokeNodeTokenErrors[keyof RevokeNodeTokenErrors];
+
+export type RevokeNodeTokenResponses = {
+    /**
+     * Mutation receipt
+     */
+    200: Receipt;
+};
+
+export type RevokeNodeTokenResponse =
+    RevokeNodeTokenResponses[keyof RevokeNodeTokenResponses];
 
 export type RotateNodeData = {
     body: Rotation;

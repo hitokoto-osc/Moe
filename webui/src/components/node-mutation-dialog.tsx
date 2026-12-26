@@ -4,8 +4,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
     AlertCircle,
     AlertTriangle,
+    CheckCircle2,
+    Info,
     KeyRound,
     Loader2,
+    Radio,
+    Send,
     ShieldAlert,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -29,13 +33,6 @@ import {
     FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
     Action,
@@ -52,10 +49,21 @@ import {
     reasonFormSchema,
     retireFormSchema,
     rotateFormSchema,
+    toManualPayload,
     type Mutation,
     type NodeRow,
 } from "@/lib/api";
-import { ACTION_TITLES, ACTION_WARNINGS, MODE_LABELS } from "@/lib/format";
+import {
+    ACTION_TITLES,
+    ACTION_WARNINGS,
+    formatAbsoluteTime,
+    formatInteger,
+    formatRelativeTime,
+    isPreflightFresh,
+    MODE_LABELS,
+} from "@/lib/format";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 export type Selection = { action: Action; node?: NodeRow };
 
@@ -111,7 +119,10 @@ function DialogActionFooter({
     busy: boolean;
     onCancel: () => void;
 }) {
-    const isDanger = action === Action.Retire || action === Action.Delete;
+    const isDanger =
+        action === Action.Retire ||
+        action === Action.Delete ||
+        action === Action.RevokeToken;
     return (
         <DialogFooter className="pt-2">
             <Button
@@ -168,7 +179,10 @@ function CreateNodeForm({
         validators: { onSubmit: createFormSchema },
         onSubmit: async ({ value }) => {
             const parsed = createFormSchema.parse(value);
-            await onSubmitMutation({ action: Action.Create, data: parsed });
+            await onSubmitMutation({
+                action: Action.Create,
+                data: toManualPayload(parsed),
+            });
         },
     });
 
@@ -182,6 +196,95 @@ function CreateNodeForm({
             }}
             className="space-y-4"
         >
+            <form.Field name="mode">
+                {(field) => (
+                    <Field>
+                        <FieldLabel>采集模式（互斥）</FieldLabel>
+                        <div
+                            role="radiogroup"
+                            aria-label="选择节点采集模式"
+                            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                        >
+                            <button
+                                type="button"
+                                role="radio"
+                                aria-checked={
+                                    field.state.value === Mode.EdgePush
+                                }
+                                onClick={() =>
+                                    field.handleChange(Mode.EdgePush)
+                                }
+                                className={cn(
+                                    "flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                                    field.state.value === Mode.EdgePush
+                                        ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                                        : "bg-muted/20 hover:bg-muted/40",
+                                )}
+                            >
+                                <Send className="mt-0.5 size-4 shrink-0 text-primary" />
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                                        <span>
+                                            {MODE_LABELS[Mode.EdgePush]}
+                                        </span>
+                                        <Badge
+                                            variant="secondary"
+                                            className="px-1.5 py-0 text-[10px]"
+                                        >
+                                            推荐
+                                        </Badge>
+                                    </div>
+                                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                                        节点持一次性令牌主动推送，无需私网地址与证书
+                                    </p>
+                                </div>
+                            </button>
+                            <button
+                                type="button"
+                                role="radio"
+                                aria-checked={
+                                    field.state.value === Mode.CentralScrape
+                                }
+                                onClick={() =>
+                                    field.handleChange(Mode.CentralScrape)
+                                }
+                                className={cn(
+                                    "flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                                    field.state.value === Mode.CentralScrape
+                                        ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                                        : "bg-muted/20 hover:bg-muted/40",
+                                )}
+                            >
+                                <Radio className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                                <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-foreground">
+                                        {MODE_LABELS[Mode.CentralScrape]}
+                                    </div>
+                                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                                        中心经私网 mTLS 主动抓取 :9443/snapshot
+                                    </p>
+                                </div>
+                            </button>
+                        </div>
+                    </Field>
+                )}
+            </form.Field>
+
+            <form.Subscribe selector={(s) => s.values.mode}>
+                {(mode) =>
+                    mode === Mode.EdgePush ? (
+                        <Alert>
+                            <Info className="size-4" />
+                            <AlertTitle>边缘推送接入流程</AlertTitle>
+                            <AlertDescription>
+                                无需填写私网快照地址、实例 ID
+                                或证书指纹。创建节点后点击「签发推送令牌」，节点首包预检通过即可批准上线。
+                            </AlertDescription>
+                        </Alert>
+                    ) : null
+                }
+            </form.Subscribe>
+
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                 <form.Field name="node_id">
                     {(field) => {
@@ -196,7 +299,7 @@ function CreateNodeForm({
                                 <Input
                                     id="create-node-id"
                                     className="font-mono"
-                                    placeholder="n01"
+                                    placeholder="us-01-prprpr"
                                     aria-invalid={invalid}
                                     value={field.state.value}
                                     onBlur={field.handleBlur}
@@ -223,7 +326,7 @@ function CreateNodeForm({
                                 <Input
                                     id="create-server-id"
                                     className="font-mono"
-                                    placeholder="tw01"
+                                    placeholder="us-01-prprpr"
                                     aria-invalid={invalid}
                                     value={field.state.value}
                                     onBlur={field.handleBlur}
@@ -250,7 +353,7 @@ function CreateNodeForm({
                                 <Input
                                     id="create-source-id"
                                     className="font-mono"
-                                    placeholder="disk-01"
+                                    placeholder="disk-us-01"
                                     aria-invalid={invalid}
                                     value={field.state.value}
                                     onBlur={field.handleBlur}
@@ -262,225 +365,6 @@ function CreateNodeForm({
                             </Field>
                         );
                     }}
-                </form.Field>
-
-                <form.Field name="snapshot_addr">
-                    {(field) => {
-                        const errs = toFieldErrors(field.state.meta.errors);
-                        const invalid =
-                            field.state.meta.isTouched && errs.length > 0;
-                        return (
-                            <Field data-invalid={invalid}>
-                                <FieldLabel htmlFor="create-snapshot-addr">
-                                    私网快照地址
-                                </FieldLabel>
-                                <Input
-                                    id="create-snapshot-addr"
-                                    className="font-mono"
-                                    placeholder="10.24.0.1:9443"
-                                    aria-invalid={invalid}
-                                    value={field.state.value}
-                                    onBlur={field.handleBlur}
-                                    onChange={(e) =>
-                                        field.handleChange(e.target.value)
-                                    }
-                                />
-                                {invalid && <FieldError errors={errs} />}
-                            </Field>
-                        );
-                    }}
-                </form.Field>
-
-                <form.Field name="instance_id">
-                    {(field) => {
-                        const errs = toFieldErrors(field.state.meta.errors);
-                        const invalid =
-                            field.state.meta.isTouched && errs.length > 0;
-                        return (
-                            <Field
-                                data-invalid={invalid}
-                                className="sm:col-span-2"
-                            >
-                                <div className="flex items-center justify-between">
-                                    <FieldLabel htmlFor="create-instance-id">
-                                        实例 ID
-                                    </FieldLabel>
-                                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                                        {field.state.value.trim().length} / 32
-                                    </span>
-                                </div>
-                                <Input
-                                    id="create-instance-id"
-                                    className="font-mono"
-                                    placeholder="32 位小写十六进制"
-                                    maxLength={32}
-                                    aria-invalid={invalid}
-                                    value={field.state.value}
-                                    onBlur={field.handleBlur}
-                                    onChange={(e) =>
-                                        field.handleChange(e.target.value)
-                                    }
-                                />
-                                {invalid && <FieldError errors={errs} />}
-                            </Field>
-                        );
-                    }}
-                </form.Field>
-
-                <form.Field name="auth_fp">
-                    {(field) => {
-                        const errs = toFieldErrors(field.state.meta.errors);
-                        const invalid =
-                            field.state.meta.isTouched && errs.length > 0;
-                        return (
-                            <Field
-                                data-invalid={invalid}
-                                className="sm:col-span-2"
-                            >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <FieldLabel htmlFor="create-auth-fp">
-                                        证书指纹 · SHA-256
-                                    </FieldLabel>
-                                    <div className="flex items-center gap-2">
-                                        {caIssuerEnabled && (
-                                            <Button
-                                                type="button"
-                                                size="xs"
-                                                variant="outline"
-                                                onClick={() => {
-                                                    void generatePlaceholderFingerprint()
-                                                        .then((fp) => {
-                                                            field.handleChange(
-                                                                fp,
-                                                            );
-                                                            toast.success(
-                                                                "已生成临时占位指纹",
-                                                            );
-                                                        })
-                                                        .catch(() => {
-                                                            toast.error(
-                                                                "当前环境无法生成随机指纹",
-                                                            );
-                                                        });
-                                                }}
-                                            >
-                                                <KeyRound className="size-3" />
-                                                生成临时占位指纹
-                                            </Button>
-                                        )}
-                                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                                            {field.state.value.trim().length} /
-                                            64
-                                        </span>
-                                    </div>
-                                </div>
-                                <Input
-                                    id="create-auth-fp"
-                                    className="font-mono"
-                                    placeholder="64 位小写十六进制"
-                                    maxLength={64}
-                                    aria-invalid={invalid}
-                                    value={field.state.value}
-                                    onBlur={field.handleBlur}
-                                    onChange={(e) =>
-                                        field.handleChange(e.target.value)
-                                    }
-                                />
-                                {caIssuerEnabled && (
-                                    <FieldDescription>
-                                        新建节点尚无证书时，可先生成临时占位指纹；创建后点「签发
-                                        / 轮换证书」即可自动替换为真实指纹。
-                                    </FieldDescription>
-                                )}
-                                {invalid && <FieldError errors={errs} />}
-                            </Field>
-                        );
-                    }}
-                </form.Field>
-
-                <form.Field name="name">
-                    {(field) => {
-                        const errs = toFieldErrors(field.state.meta.errors);
-                        const invalid =
-                            field.state.meta.isTouched && errs.length > 0;
-                        return (
-                            <Field data-invalid={invalid}>
-                                <FieldLabel htmlFor="create-name">
-                                    名称
-                                </FieldLabel>
-                                <Input
-                                    id="create-name"
-                                    placeholder="台北 · 中心节点"
-                                    maxLength={96}
-                                    aria-invalid={invalid}
-                                    value={field.state.value}
-                                    onBlur={field.handleBlur}
-                                    onChange={(e) =>
-                                        field.handleChange(e.target.value)
-                                    }
-                                />
-                                {invalid && <FieldError errors={errs} />}
-                            </Field>
-                        );
-                    }}
-                </form.Field>
-
-                <form.Field name="region">
-                    {(field) => {
-                        const errs = toFieldErrors(field.state.meta.errors);
-                        const invalid =
-                            field.state.meta.isTouched && errs.length > 0;
-                        return (
-                            <Field data-invalid={invalid}>
-                                <FieldLabel htmlFor="create-region">
-                                    区域
-                                </FieldLabel>
-                                <Input
-                                    id="create-region"
-                                    placeholder="TW"
-                                    maxLength={96}
-                                    aria-invalid={invalid}
-                                    value={field.state.value}
-                                    onBlur={field.handleBlur}
-                                    onChange={(e) =>
-                                        field.handleChange(e.target.value)
-                                    }
-                                />
-                                {invalid && <FieldError errors={errs} />}
-                            </Field>
-                        );
-                    }}
-                </form.Field>
-
-                <form.Field name="mode">
-                    {(field) => (
-                        <Field>
-                            <FieldLabel htmlFor="create-mode">
-                                采集模式
-                            </FieldLabel>
-                            <Select
-                                value={field.state.value}
-                                onValueChange={(v) =>
-                                    field.handleChange(v as Mode)
-                                }
-                            >
-                                <SelectTrigger
-                                    id="create-mode"
-                                    className="w-full"
-                                >
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value={Mode.EdgePush}>
-                                        {MODE_LABELS[Mode.EdgePush]}
-                                    </SelectItem>
-                                    <SelectItem value={Mode.CentralScrape}>
-                                        {MODE_LABELS[Mode.CentralScrape]}
-                                    </SelectItem>
-                                </SelectContent>
-                            </Select>
-                        </Field>
-                    )}
                 </form.Field>
 
                 <form.Field name="weight">
@@ -513,6 +397,240 @@ function CreateNodeForm({
                         );
                     }}
                 </form.Field>
+
+                <form.Field name="name">
+                    {(field) => {
+                        const errs = toFieldErrors(field.state.meta.errors);
+                        const invalid =
+                            field.state.meta.isTouched && errs.length > 0;
+                        return (
+                            <Field data-invalid={invalid}>
+                                <FieldLabel htmlFor="create-name">
+                                    名称
+                                </FieldLabel>
+                                <Input
+                                    id="create-name"
+                                    placeholder="美西 · 边缘节点 01"
+                                    maxLength={96}
+                                    aria-invalid={invalid}
+                                    value={field.state.value}
+                                    onBlur={field.handleBlur}
+                                    onChange={(e) =>
+                                        field.handleChange(e.target.value)
+                                    }
+                                />
+                                {invalid && <FieldError errors={errs} />}
+                            </Field>
+                        );
+                    }}
+                </form.Field>
+
+                <form.Field name="region">
+                    {(field) => {
+                        const errs = toFieldErrors(field.state.meta.errors);
+                        const invalid =
+                            field.state.meta.isTouched && errs.length > 0;
+                        return (
+                            <Field data-invalid={invalid}>
+                                <FieldLabel htmlFor="create-region">
+                                    区域
+                                </FieldLabel>
+                                <Input
+                                    id="create-region"
+                                    placeholder="US"
+                                    maxLength={96}
+                                    aria-invalid={invalid}
+                                    value={field.state.value}
+                                    onBlur={field.handleBlur}
+                                    onChange={(e) =>
+                                        field.handleChange(e.target.value)
+                                    }
+                                />
+                                {invalid && <FieldError errors={errs} />}
+                            </Field>
+                        );
+                    }}
+                </form.Field>
+
+                <form.Subscribe selector={(s) => s.values.mode}>
+                    {(mode) =>
+                        mode === Mode.CentralScrape ? (
+                            <>
+                                <form.Field name="snapshot_addr">
+                                    {(field) => {
+                                        const errs = toFieldErrors(
+                                            field.state.meta.errors,
+                                        );
+                                        const invalid =
+                                            field.state.meta.isTouched &&
+                                            errs.length > 0;
+                                        return (
+                                            <Field
+                                                data-invalid={invalid}
+                                                className="sm:col-span-2"
+                                            >
+                                                <FieldLabel htmlFor="create-snapshot-addr">
+                                                    私网快照地址
+                                                </FieldLabel>
+                                                <Input
+                                                    id="create-snapshot-addr"
+                                                    className="font-mono"
+                                                    placeholder="10.24.0.1:9443"
+                                                    aria-invalid={invalid}
+                                                    value={field.state.value}
+                                                    onBlur={field.handleBlur}
+                                                    onChange={(e) =>
+                                                        field.handleChange(
+                                                            e.target.value,
+                                                        )
+                                                    }
+                                                />
+                                                {invalid && (
+                                                    <FieldError errors={errs} />
+                                                )}
+                                            </Field>
+                                        );
+                                    }}
+                                </form.Field>
+
+                                <form.Field name="instance_id">
+                                    {(field) => {
+                                        const errs = toFieldErrors(
+                                            field.state.meta.errors,
+                                        );
+                                        const invalid =
+                                            field.state.meta.isTouched &&
+                                            errs.length > 0;
+                                        return (
+                                            <Field
+                                                data-invalid={invalid}
+                                                className="sm:col-span-2"
+                                            >
+                                                <div className="flex items-center justify-between">
+                                                    <FieldLabel htmlFor="create-instance-id">
+                                                        实例 ID
+                                                    </FieldLabel>
+                                                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                                        {
+                                                            field.state.value.trim()
+                                                                .length
+                                                        }{" "}
+                                                        / 32
+                                                    </span>
+                                                </div>
+                                                <Input
+                                                    id="create-instance-id"
+                                                    className="font-mono"
+                                                    placeholder="32 位小写十六进制"
+                                                    maxLength={32}
+                                                    aria-invalid={invalid}
+                                                    value={field.state.value}
+                                                    onBlur={field.handleBlur}
+                                                    onChange={(e) =>
+                                                        field.handleChange(
+                                                            e.target.value,
+                                                        )
+                                                    }
+                                                />
+                                                {invalid && (
+                                                    <FieldError errors={errs} />
+                                                )}
+                                            </Field>
+                                        );
+                                    }}
+                                </form.Field>
+
+                                <form.Field name="auth_fp">
+                                    {(field) => {
+                                        const errs = toFieldErrors(
+                                            field.state.meta.errors,
+                                        );
+                                        const invalid =
+                                            field.state.meta.isTouched &&
+                                            errs.length > 0;
+                                        return (
+                                            <Field
+                                                data-invalid={invalid}
+                                                className="sm:col-span-2"
+                                            >
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <FieldLabel htmlFor="create-auth-fp">
+                                                        证书指纹 · SHA-256
+                                                    </FieldLabel>
+                                                    <div className="flex items-center gap-2">
+                                                        {caIssuerEnabled && (
+                                                            <Button
+                                                                type="button"
+                                                                size="xs"
+                                                                variant="outline"
+                                                                onClick={() => {
+                                                                    void generatePlaceholderFingerprint()
+                                                                        .then(
+                                                                            (
+                                                                                fp,
+                                                                            ) => {
+                                                                                field.handleChange(
+                                                                                    fp,
+                                                                                );
+                                                                                toast.success(
+                                                                                    "已生成临时占位指纹",
+                                                                                );
+                                                                            },
+                                                                        )
+                                                                        .catch(
+                                                                            () => {
+                                                                                toast.error(
+                                                                                    "当前环境无法生成随机指纹",
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                }}
+                                                            >
+                                                                <KeyRound className="size-3" />
+                                                                生成临时占位指纹
+                                                            </Button>
+                                                        )}
+                                                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                                            {
+                                                                field.state.value.trim()
+                                                                    .length
+                                                            }{" "}
+                                                            / 64
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <Input
+                                                    id="create-auth-fp"
+                                                    className="font-mono"
+                                                    placeholder="64 位小写十六进制"
+                                                    maxLength={64}
+                                                    aria-invalid={invalid}
+                                                    value={field.state.value}
+                                                    onBlur={field.handleBlur}
+                                                    onChange={(e) =>
+                                                        field.handleChange(
+                                                            e.target.value,
+                                                        )
+                                                    }
+                                                />
+                                                {caIssuerEnabled && (
+                                                    <FieldDescription>
+                                                        新建中心抓取节点尚无证书时，可先生成临时占位指纹；创建后点「签发
+                                                        /
+                                                        轮换证书」即可自动替换为真实指纹。
+                                                    </FieldDescription>
+                                                )}
+                                                {invalid && (
+                                                    <FieldError errors={errs} />
+                                                )}
+                                            </Field>
+                                        );
+                                    }}
+                                </form.Field>
+                            </>
+                        ) : null
+                    }
+                </form.Subscribe>
 
                 <form.Field name="public">
                     {(field) => (
@@ -880,37 +998,161 @@ function ApproveNodeForm({
             }}
             className="space-y-4"
         >
-            {node && (
-                <div className="space-y-2 rounded-lg border bg-muted/30 p-3.5 text-xs">
-                    <div className="grid grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5">
-                        <span className="text-muted-foreground">实例 ID</span>
-                        <code className="truncate font-mono text-foreground">
-                            {node.instance_id}
-                        </code>
-                        <CopyButton value={node.instance_id} label="实例 ID" />
+            {node &&
+                (node.mode === Mode.EdgePush ? (
+                    node.preflight ? (
+                        <div className="space-y-2.5 rounded-lg border bg-muted/30 p-3.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-foreground">
+                                    首包预检回显（边缘推送）
+                                </span>
+                                {isPreflightFresh(node.preflight.seen_at) ? (
+                                    <Badge
+                                        variant="outline"
+                                        className="gap-1 border-transparent bg-[var(--status-active-bg)] text-[11px] text-[var(--status-active-fg)]"
+                                    >
+                                        <CheckCircle2 className="size-3" />
+                                        30s 内新鲜 ·{" "}
+                                        {formatRelativeTime(
+                                            node.preflight.seen_at,
+                                        )}
+                                    </Badge>
+                                ) : (
+                                    <Badge
+                                        variant="destructive"
+                                        className="gap-1 text-[11px]"
+                                    >
+                                        <AlertTriangle className="size-3" />
+                                        已超过 30s（
+                                        {formatRelativeTime(
+                                            node.preflight.seen_at,
+                                        )}
+                                        ）
+                                    </Badge>
+                                )}
+                            </div>
+                            <div className="grid grid-cols-[76px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5">
+                                <span className="text-muted-foreground">
+                                    预检实例 ID
+                                </span>
+                                <code className="truncate font-mono text-foreground">
+                                    {node.preflight.instance_id}
+                                </code>
+                                <CopyButton
+                                    value={node.preflight.instance_id}
+                                    label="预检实例 ID"
+                                />
 
-                        <span className="text-muted-foreground">历史来源</span>
-                        <code className="truncate font-mono text-foreground">
-                            {node.source_id}
-                        </code>
-                        <CopyButton value={node.source_id} label="历史来源" />
+                                <span className="text-muted-foreground">
+                                    预检服务 ID
+                                </span>
+                                <code className="truncate font-mono text-foreground">
+                                    {node.preflight.server_id}
+                                </code>
+                                <CopyButton
+                                    value={node.preflight.server_id}
+                                    label="预检服务 ID"
+                                />
 
-                        <span className="text-muted-foreground">证书指纹</span>
-                        <code className="break-all font-mono text-foreground">
-                            {node.auth_fp}
-                        </code>
-                        <CopyButton value={node.auth_fp} label="证书指纹" />
+                                <span className="text-muted-foreground">
+                                    历史来源
+                                </span>
+                                <code className="truncate font-mono text-foreground">
+                                    {node.source_id}
+                                </code>
+                                <CopyButton
+                                    value={node.source_id}
+                                    label="历史来源"
+                                />
+
+                                <span className="text-muted-foreground">
+                                    导入状态
+                                </span>
+                                <span className="font-medium text-foreground">
+                                    {node.preflight.pending_import
+                                        ? "历史导入未完成（不可审批）"
+                                        : "历史导入已完成"}
+                                </span>
+                                <span />
+
+                                <span className="text-muted-foreground">
+                                    累计总计
+                                </span>
+                                <span className="font-mono tabular-nums text-foreground">
+                                    {node.preflight.lifetime_all != null
+                                        ? formatInteger(
+                                              node.preflight.lifetime_all,
+                                          )
+                                        : "待首次落盘"}
+                                </span>
+                                <span />
+                            </div>
+                            <Separator />
+                            <p className="text-muted-foreground">
+                                上报时间：
+                                <span className="font-mono text-foreground">
+                                    {formatAbsoluteTime(node.preflight.seen_at)}
+                                </span>
+                                。审批通过后将自动绑定上述实例 ID 并开放采集。
+                            </p>
+                        </div>
+                    ) : (
+                        <Alert variant="destructive">
+                            <AlertTriangle className="size-4" />
+                            <AlertTitle>尚未收到节点首包预检</AlertTitle>
+                            <AlertDescription>
+                                请先点击「签发推送令牌」并在节点部署{" "}
+                                <code className="font-mono text-xs">
+                                    moe.token
+                                </code>{" "}
+                                启动推送，待收到 30
+                                秒内的新鲜预检快照后再执行批准接入。
+                            </AlertDescription>
+                        </Alert>
+                    )
+                ) : (
+                    <div className="space-y-2 rounded-lg border bg-muted/30 p-3.5 text-xs">
+                        <div className="grid grid-cols-[64px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5">
+                            <span className="text-muted-foreground">
+                                实例 ID
+                            </span>
+                            <code className="truncate font-mono text-foreground">
+                                {node.instance_id}
+                            </code>
+                            <CopyButton
+                                value={node.instance_id}
+                                label="实例 ID"
+                            />
+
+                            <span className="text-muted-foreground">
+                                历史来源
+                            </span>
+                            <code className="truncate font-mono text-foreground">
+                                {node.source_id}
+                            </code>
+                            <CopyButton
+                                value={node.source_id}
+                                label="历史来源"
+                            />
+
+                            <span className="text-muted-foreground">
+                                证书指纹
+                            </span>
+                            <code className="break-all font-mono text-foreground">
+                                {node.auth_fp}
+                            </code>
+                            <CopyButton value={node.auth_fp} label="证书指纹" />
+                        </div>
+                        <Separator />
+                        <p className="text-muted-foreground">
+                            提交时将连接{" "}
+                            <code className="font-mono text-foreground">
+                                {node.snapshot_addr}
+                            </code>{" "}
+                            校验快照与落盘回执。
+                        </p>
                     </div>
-                    <Separator />
-                    <p className="text-muted-foreground">
-                        提交时将连接{" "}
-                        <code className="font-mono text-foreground">
-                            {node.snapshot_addr}
-                        </code>{" "}
-                        校验快照与落盘回执。
-                    </p>
-                </div>
-            )}
+                ))}
 
             <form.Field name="source_verified">
                 {(field) => {
@@ -1116,7 +1358,7 @@ function ReasonNodeForm({
     onCancel,
     onSubmitMutation,
 }: InnerFormProps & {
-    action: Action.Delete | Action.Drain | Action.Resume;
+    action: Action.Delete | Action.Drain | Action.Resume | Action.RevokeToken;
 }) {
     const form = useForm({
         defaultValues: { reason: "" },
@@ -1285,7 +1527,8 @@ export function NodeMutationDialog({
                 )}
                 {(action === Action.Delete ||
                     action === Action.Drain ||
-                    action === Action.Resume) && (
+                    action === Action.Resume ||
+                    action === Action.RevokeToken) && (
                     <ReasonNodeForm {...sharedProps} action={action} />
                 )}
             </DialogContent>

@@ -26,6 +26,13 @@ groups:
           severity: warning
         annotations:
           summary: 'P99 response headers exceed 500 ms on {{ $labels.node_id }}'
+      - alert: HitokotoNodeScrapeFailed
+        expr: hitokoto_node_scrape_up{job="hitokoto"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Local API metrics scrape failed on {{ $labels.node_id }}. Check hitokoto-api process health.'
       - alert: HitokotoNodeOffline
         expr: |
           max by (node_id) (count_over_time(process_start_time_seconds{job="hitokoto"}[24h]))

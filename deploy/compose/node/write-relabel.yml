@@ -1,6 +1,13 @@
-# Apply after scraping to exclude generated series such as up.
+# Rename vmagent's scrape-health `up` series before filtering so API crashes still report 0
+# without colliding with infrastructure `up{job="vmagent|victoriametrics"}` metrics.
+- action: replace
+  source_labels: [__name__]
+  regex: '^up$'
+  target_label: __name__
+  replacement: hitokoto_node_scrape_up
+# Apply after scraping to exclude generated series such as scrape_duration_seconds.
 - action: keep
   source_labels: [__name__]
-  regex: 'hitokoto_(site_requests_total|http_requests_total|http_request_duration_seconds_(bucket|count|sum)|bundle_updated_timestamp_seconds|bundle_sentences|requests_checkpoint_age_seconds)|process_(start_time_seconds|resident_memory_bytes)'
+  regex: 'hitokoto_(site_requests_total|http_requests_total|http_request_duration_seconds_(bucket|count|sum)|bundle_updated_timestamp_seconds|bundle_sentences|requests_checkpoint_age_seconds|node_scrape_up)|process_(start_time_seconds|resident_memory_bytes)'
 - action: labelkeep
   regex: '__name__|job|instance|site|route|code_class|le'

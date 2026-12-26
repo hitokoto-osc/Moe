@@ -32,8 +32,7 @@ fi
 docker build -t "$image" "$root"
 
 # Use the real mounted entrypoint with disposable in-memory credentials.
-# There is no probe CA or node registry in CI.
-sed -i '/^  probe_ca:/d' moe.yml
+# Pure edge_push center boots with zero probe CA, probe PEM, or allowed_cidr.
 export MOE_GATEWAY_KEY POSTGRES_PASSWORD GF_SECURITY_ADMIN_PASSWORD ALERTMANAGER_URL
 MOE_GATEWAY_KEY=$(openssl rand -hex 32)
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
@@ -62,6 +61,7 @@ check_routes() {
   curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:8080/healthz
   curl -fsS http://127.0.0.1:8080/status/ >/dev/null
   test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/admin/ui)" = 401
+  test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8082/ingest/v1/snapshot)" = 401
   curl --retry 30 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:3000/api/health
   compose exec -T moe curl -fsS http://victoriametrics:8428/health
   for internal_svc in victoriametrics vmagent-infra vmalert; do

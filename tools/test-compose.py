@@ -76,6 +76,7 @@ def check_center_network(stack):
         "moe": [
             "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080",
             "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081",
+            "127.0.0.1:${MOE_INGEST_PORT:-8082}:8082",
         ],
         "grafana": [
             "127.0.0.1:${GRAFANA_PORT:-3000}:3000",
@@ -95,27 +96,58 @@ def check_easytier_stacks(node_base, node_et_stack, moe_base, moe_et_stack):
             assert "nginx" not in service.get("image", "").lower(), name
             assert not service.get("privileged"), name
 
-    # Standalone node stack: identical to base stack plus pure-userspace EasyTier.
+    # Standalone node stack: pure-userspace EasyTier `--port-forward` sharing hitokoto-api loopback.
     assert node_et_stack["name"] == node_base["name"]
     assert node_et_stack["networks"] == node_base["networks"]
     assert node_et_stack["volumes"] == node_base["volumes"]
     assert set(node_et_stack["services"]) == set(node_base["services"]) | {"easytier"}
-    for name, base_service in node_base["services"].items():
-        assert node_et_stack["services"][name] == base_service, name
+    check_edge_network(node_et_stack)
+    assert node_et_stack["services"]["otel-collector"] == node_base["services"]["otel-collector"]
+
+    et_api = node_et_stack["services"]["hitokoto-api"]
+    base_api_env = {
+        k: v
+        for k, v in node_base["services"]["hitokoto-api"]["environment"].items()
+        if k != "HITOKOTO_MANAGEMENT__PUSH_URL"
+    }
+    et_api_env = {
+        k: v
+        for k, v in et_api["environment"].items()
+        if k != "HITOKOTO_MANAGEMENT__PUSH_URL"
+    }
+    assert et_api_env == base_api_env
+    assert (
+        et_api["environment"]["HITOKOTO_MANAGEMENT__PUSH_URL"]
+        == "http://127.0.0.1:${EASYTIER_LOCAL_INGEST_PORT:-18082}"
+    )
+
+    et_vm = node_et_stack["services"]["vmagent"]
+    assert (
+        "-remoteWrite.url=http://127.0.0.1:${EASYTIER_LOCAL_INGEST_PORT:-18082}/ingest/v1/write"
+        in et_vm["command"]
+    )
+    assert "-remoteWrite.bearerTokenFile=/run/identity/moe.token" in et_vm["command"]
+    assert not any(arg.startswith("-remoteWrite.tls") for arg in et_vm["command"])
+    assert set(et_vm["depends_on"]) == {"hitokoto-api", "easytier"}
 
     node_et = node_et_stack["services"]["easytier"]
     assert node_et["image"] == EASYTIER_IMAGE
-    assert node_et["networks"] == ["edge"]
+    assert node_et["network_mode"] == "service:hitokoto-api"
+    assert "networks" not in node_et
     assert "cap_add" not in node_et and "devices" not in node_et
     assert "ports" not in node_et
     assert ":?" in node_et["environment"]["ET_NETWORK_SECRET"]
     assert node_et["environment"]["ET_PRIVATE_MODE"] == "true"
+    assert node_et["environment"]["ET_LATENCY_FIRST"] == "true"
+    assert ":?" in node_et["environment"]["ET_PEERS"]
     node_cmd = node_et["command"]
     assert "--no-tun" in node_cmd and "--no-listener" in node_cmd
-    assert "-n" in node_cmd and "-p" in node_cmd
-    assert "-i" not in node_cmd and "--ipv4" not in node_cmd
-    proxy_spec = node_cmd[node_cmd.index("-n") + 1]
-    assert "EASYTIER_SNAPSHOT_LOCAL_IP:?" in proxy_spec
+    assert "--port-forward" in node_cmd
+    assert "-n" not in node_cmd and "-i" not in node_cmd and "--ipv4" not in node_cmd
+    forward_spec = node_cmd[node_cmd.index("--port-forward") + 1]
+    assert forward_spec == (
+        "tcp://127.0.0.1:${EASYTIER_LOCAL_INGEST_PORT:-18082}/${EASYTIER_CENTER_IP:-10.219.48.1}:8082"
+    )
 
     # Standalone center stack: identical to base stack except `moe` shares `easytier`'s namespace.
     assert moe_et_stack["name"] == moe_base["name"]
@@ -148,9 +180,11 @@ def check_easytier_stacks(node_base, node_et_stack, moe_base, moe_et_stack):
     assert "network_mode" not in center_et
     assert ":?" in center_et["environment"]["ET_NETWORK_SECRET"]
     assert center_et["environment"]["ET_PRIVATE_MODE"] == "true"
+    assert center_et["environment"]["ET_LATENCY_FIRST"] == "true"
     assert center_et["ports"] == [
         "127.0.0.1:${MOE_PUBLIC_PORT:-8080}:8080",
         "127.0.0.1:${MOE_CONTROL_PORT:-8081}:8081",
+        "127.0.0.1:${MOE_INGEST_PORT:-8082}:8082",
         "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/udp",
         "${EASYTIER_LISTEN_HOST:-0.0.0.0}:${EASYTIER_PORT:-11010}:11010/tcp",
     ]
@@ -186,9 +220,15 @@ def main():
     assert moe["moe.yml"]["public"]["host"] == "0.0.0.0"
     assert moe["moe.yml"]["internal"]["host"] == "0.0.0.0"
     assert moe["moe.yml"]["internal"]["allow_non_loopback"] is True
+    assert moe["moe.yml"]["ingest"]["listen"] == "0.0.0.0:8082"
+    assert "probe_ca" not in moe["moe.yml"]["security"]
     assert moe["moe.yml"]["tsdb"]["host"] == "victoriametrics"
     assert moe["moe.yml"]["tsdb"]["write_port"] == 8428
     assert moe["moe.yml"]["tsdb"]["read_port"] == 8428
+    center_moe_env = center["moe"]["environment"]
+    assert center_moe_env["MOE_INGEST__LISTEN"] == "${MOE_INGEST__LISTEN:-0.0.0.0:8082}"
+    assert "MOE_INGEST__ORIGIN_KEY" in center_moe_env and center_moe_env["MOE_INGEST__ORIGIN_KEY"] is None
+    assert "MOE_SECURITY__ALLOWED_CIDR" in center_moe_env and center_moe_env["MOE_SECURITY__ALLOWED_CIDR"] is None
     assert center["grafana"]["environment"]["GF_SERVER_HTTP_ADDR"] == "0.0.0.0"
     assert center["grafana"]["environment"]["VM_READ_URL"] == "http://victoriametrics:8428"
     assert "-datasource.url=http://victoriametrics:8428" in center["vmalert"]["command"]
@@ -202,6 +242,9 @@ def main():
     env_vars = edge["hitokoto-api"]["environment"]
     assert env_vars["HITOKOTO_SERVER__HOSTS"] == "0.0.0.0"
     assert env_vars["HITOKOTO_MANAGEMENT__PORT"] == "9108"
+    assert env_vars["HITOKOTO_MANAGEMENT__PUSH_URL"] == "${MOE_PUSH_URL:?Set the Moe ingest origin URL}"
+    assert env_vars["HITOKOTO_MANAGEMENT__PUSH_TOKEN_FILE"] == "/run/identity/moe.token"
+    assert "./private:/run/identity:ro" in edge["hitokoto-api"]["volumes"]
     assert env_vars["HITOKOTO_SENTRY__ENABLED"] is None
     assert env_vars["HITOKOTO_SENTRY__DSN"] is None
     assert env_vars["HITOKOTO_SENTRY__SAMPLE_RATE"] is None
@@ -221,11 +264,19 @@ def main():
         "vmagent": ["127.0.0.1:8429"],
     }
     write = edge["vmagent"]["command"]
+    assert "-remoteWrite.url=${MOE_PUSH_URL:?Set the Moe ingest origin URL}/ingest/v1/write" in write
+    assert "-remoteWrite.bearerTokenFile=/run/identity/moe.token" in write
+    assert not any(arg.startswith("-remoteWrite.tls") for arg in write)
     assert (
         "-remoteWrite.forcePromProto" in write and "-promscrape.noStaleMarkers" in write
     )
     assert any(arg.startswith("-remoteWrite.relabelConfig=") for arg in write)
-    keep, labels = node["write-relabel.yml"]
+    rename_up, keep, labels = node["write-relabel.yml"]
+    assert rename_up["action"] == "replace"
+    assert rename_up["source_labels"] == ["__name__"]
+    assert rename_up["regex"] == "^up$"
+    assert rename_up["target_label"] == "__name__"
+    assert rename_up["replacement"] == "hitokoto_node_scrape_up"
     assert keep["action"] == "keep" and keep["source_labels"] == ["__name__"]
     assert labels["action"] == "labelkeep"
     crate = ROOT / "crates/moe-next"
@@ -236,6 +287,7 @@ def main():
         .split("}")[0]
     )
     metrics = re.findall(r'serialize = "(\w+)"', metric)
+    assert "hitokoto_node_scrape_up" in metrics
     assert metrics and all(re.fullmatch(keep["regex"], name) for name in metrics)
     assert not any(
         re.fullmatch(keep["regex"], name)

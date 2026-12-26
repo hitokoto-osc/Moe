@@ -1,4 +1,4 @@
-import { Action, Mode, Status } from "@/lib/api";
+import { Action, Mode, Status, type NodeRow } from "@/lib/api";
 
 export const STATUS_LABELS: Record<Status, string> = {
     [Status.Active]: "已启用",
@@ -47,6 +47,7 @@ export const ACTION_TITLES: Record<Action, string> = {
     [Action.Resume]: "恢复服务",
     [Action.Retire]: "永久退役",
     [Action.Rotate]: "轮换证书",
+    [Action.RevokeToken]: "吊销推送令牌",
 };
 
 export const ACTION_WARNINGS: Partial<
@@ -67,24 +68,63 @@ export const ACTION_WARNINGS: Partial<
         body: "该待审批节点将被标记退役并终止接入流程，操作会写入不可变审计日志。",
         destructive: true,
     },
+    [Action.RevokeToken]: {
+        title: "立即吊销推送令牌",
+        body: "吊销后该节点当前生效及过渡中的推送令牌将立即失效，节点将无法继续上报指标与快照，直至重新签发新令牌。",
+        destructive: true,
+    },
 };
 
-export const ACTIONS_BY_STATUS: Record<Status, readonly Action[]> = {
-    [Status.Pending]: [
-        Action.Approve,
-        Action.Edit,
-        Action.Rotate,
-        Action.Delete,
-    ],
-    [Status.Active]: [Action.Drain, Action.Edit, Action.Rotate],
-    [Status.Draining]: [
-        Action.Resume,
-        Action.Retire,
-        Action.Edit,
-        Action.Rotate,
-    ],
-    [Status.Retired]: [],
-};
+export function getNodeActions(node: NodeRow): readonly Action[] {
+    if (node.mode === Mode.EdgePush) {
+        switch (node.state) {
+            case Status.Pending:
+                return [
+                    Action.Approve,
+                    Action.Edit,
+                    Action.RevokeToken,
+                    Action.Delete,
+                ];
+            case Status.Active:
+                return [Action.Drain, Action.Edit, Action.RevokeToken];
+            case Status.Draining:
+                return [
+                    Action.Resume,
+                    Action.Retire,
+                    Action.Edit,
+                    Action.RevokeToken,
+                ];
+            case Status.Retired:
+                return [];
+        }
+    }
+    switch (node.state) {
+        case Status.Pending:
+            return [Action.Approve, Action.Edit, Action.Rotate, Action.Delete];
+        case Status.Active:
+            return [Action.Drain, Action.Edit, Action.Rotate];
+        case Status.Draining:
+            return [Action.Resume, Action.Retire, Action.Edit, Action.Rotate];
+        case Status.Retired:
+            return [];
+    }
+}
+
+export const PREFLIGHT_FRESH_SECONDS = 30;
+
+export function isPreflightFresh(
+    seenAt: number,
+    nowSec: number = Math.floor(Date.now() / 1000),
+): boolean {
+    const age = nowSec - seenAt;
+    return age >= -5 && age <= PREFLIGHT_FRESH_SECONDS;
+}
+
+const integerFormatter = new Intl.NumberFormat("zh-CN");
+
+export function formatInteger(value: number): string {
+    return integerFormatter.format(Math.round(value));
+}
 
 const rtf = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
 

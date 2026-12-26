@@ -20,6 +20,7 @@ import {
     type Selection,
 } from "@/components/node-mutation-dialog";
 import { NodeRowItem } from "@/components/node-row-item";
+import { NodeTokenIssueDialog } from "@/components/node-token-issue-dialog";
 import {
     ALL_STATUS,
     StatusOverview,
@@ -67,6 +68,7 @@ function Dashboard() {
     const [edge, setEdge] = useState("");
     const [selection, setSelection] = useState<Selection>();
     const [issueTarget, setIssueTarget] = useState<NodeRow>();
+    const [tokenTarget, setTokenTarget] = useState<NodeRow>();
 
     const sessionQuery = useQuery(sessionQueryOptions());
     const nodesQuery = useQuery(nodesQueryOptions());
@@ -367,6 +369,7 @@ function Dashboard() {
                                                     })
                                                 }
                                                 onIssueCert={setIssueTarget}
+                                                onIssueToken={setTokenTarget}
                                             />
                                         </motion.div>
                                     ))}
@@ -430,6 +433,14 @@ function Dashboard() {
                     node={issueTarget}
                     csrf={user.csrf_token}
                     onClose={() => setIssueTarget(undefined)}
+                />
+            )}
+
+            {tokenTarget && user && canWrite && (
+                <NodeTokenIssueDialog
+                    node={tokenTarget}
+                    csrf={user.csrf_token}
+                    onClose={() => setTokenTarget(undefined)}
                 />
             )}
         </div>

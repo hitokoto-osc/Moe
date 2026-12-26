@@ -70,7 +70,7 @@ jobs:
         run: |
           docker compose --env-file deploy/compose/node/.env.example -f deploy/compose/node/docker-compose.yml --profile tracing config --quiet
           docker compose --env-file deploy/compose/moe/.env.example -f deploy/compose/moe/docker-compose.yml --profile postgres config --quiet
-          EASYTIER_NETWORK_SECRET=ci-validate-not-for-prod EASYTIER_SNAPSHOT_LOCAL_IP=172.30.10.2 \
+          EASYTIER_NETWORK_SECRET=ci-validate-not-for-prod EASYTIER_PEERS=tcp://center.example.invalid:11010 \
             docker compose --env-file deploy/compose/node/.env.example \
             -f deploy/compose/node/docker-compose.easytier.yml --profile tracing config --quiet
           EASYTIER_NETWORK_SECRET=ci-validate-not-for-prod \

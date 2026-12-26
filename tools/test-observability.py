@@ -36,7 +36,7 @@ def contract():
     sites = (SRC / "collector/evidence.rs").read_text(encoding="utf-8")
     job = re.search(r'const JOB: &str = "([^"]+)"', tsdb)[1]
     metrics = re.findall(r'serialize = "(\w+)"\)\]\s+(\w+),', enum(tsdb, "Metric"))
-    assert len(metrics) == len(set(dict(metrics).values())) == 10
+    assert len(metrics) == len(set(dict(metrics).values())) == 11
 
     # Resolve Key variants the same way as strum's snake_case serialization.
     def variants(name):
@@ -261,6 +261,7 @@ def main():
     assert alerts >= {
         "HitokotoHigh5xxRatio",
         "HitokotoHighP99",
+        "HitokotoNodeScrapeFailed",
         "HitokotoNodeOffline",
         "HitokotoFleetMissing",
         "HitokotoBundleDrift",

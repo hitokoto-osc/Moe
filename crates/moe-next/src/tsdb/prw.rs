@@ -20,6 +20,7 @@ pub const ENCODING: &str = "snappy";
 
 pub enum Machine {
     Node { id: NodeId, fp: Fingerprint },
+    Push { id: NodeId, fp: Fingerprint },
     Central,
 }
 
@@ -168,7 +169,8 @@ fn rewrite(input: &[u8], machine: &Machine, inventory: &Inventory, now: i64) -> 
             .map_err(|_| Error::Invalid)?;
         dimensions(&labels, metric)?;
         let id = match machine {
-            Machine::Node { id, .. } => {
+            Machine::Node { .. } => return Err(Error::Forbidden),
+            Machine::Push { id, .. } => {
                 if labels.get(&Key::NodeId).is_some_and(|v| v != id.as_str()) {
                     return Err(Error::Forbidden);
                 }

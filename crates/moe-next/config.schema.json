@@ -7,6 +7,9 @@
       "type": "string",
       "pattern": "^(sqlite|postgres|postgresql)://.+"
     },
+    "ingest": {
+      "$ref": "#/$defs/Ingest"
+    },
     "internal": {
       "$ref": "#/$defs/InternalListener"
     },
@@ -82,6 +85,16 @@
         "text",
         "json"
       ]
+    },
+    "Ingest": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "default": "127.0.0.1:8082"
+        }
+      },
+      "additionalProperties": false
     },
     "InternalListener": {
       "type": "object",
@@ -174,7 +187,10 @@
           }
         },
         "allowed_cidr": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "central_fingerprint": {
           "type": [
@@ -194,8 +210,7 @@
       },
       "additionalProperties": false,
       "required": [
-        "origin",
-        "allowed_cidr"
+        "origin"
       ]
     },
     "Settings": {

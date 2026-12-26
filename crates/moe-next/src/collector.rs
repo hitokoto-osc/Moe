@@ -1,6 +1,8 @@
 mod evidence;
 mod merge;
 mod poller;
+pub(crate) use merge::Peer;
+pub(crate) use poller::Report;
 #[cfg(test)]
 mod view_tests;
 pub(crate) use evidence::{Anchor, Counts, Durable, Sample, Site};
@@ -10,7 +12,7 @@ pub(crate) use merge::{
 
 use crate::registry::{
     self, Probe, Registry,
-    model::{Lifecycle, Node},
+    model::{EndpointMode, Lifecycle, Node},
 };
 use arc_swap::ArcSwapOption;
 use entity::PollError;
@@ -31,6 +33,7 @@ pub struct Observation {
     pub at: i64,
     pub result: Result<Confirmed, PollError>,
 }
+pub(crate) const PUSH_TTL: i64 = 30;
 pub struct Confirmed {
     pub durable_at: i64,
     pub anchors: Vec<Anchor>,
@@ -118,7 +121,14 @@ impl Collector {
             return;
         }
         let mut merge = Merge::default();
+        let mut ttl = 1800;
         for (node, result) in results {
+            if node.endpoint == EndpointMode::EdgePush && result.is_ok() {
+                let age = registry::now()
+                    .unwrap_or(i64::MAX)
+                    .saturating_sub(node.last_report_at.unwrap_or(0));
+                ttl = ttl.min((PUSH_TTL - age).clamp(0, PUSH_TTL) as u64);
+            }
             match result {
                 Ok(peer) => merge.online(peer),
                 Err(since) => merge.down(node.name, since),
@@ -126,11 +136,30 @@ impl Collector {
         }
         self.view.slot.store(Some(Arc::new(Published {
             epoch,
-            expires: Instant::now() + Duration::from_secs(1800),
+            expires: Instant::now() + Duration::from_secs(ttl),
             data: Arc::new(merge.finish(millis())),
         })));
     }
     async fn collect(&self, node: Node) -> Option<(Node, Result<merge::Peer, i64>)> {
+        if node.endpoint == EndpointMode::EdgePush {
+            let at = registry::now().ok()?;
+            let result = self.registry.pushed(&node, at);
+            if node.offline && node.last_error != Some(PollError::Timeout) {
+                let obs = Observation {
+                    node: node.clone(),
+                    at,
+                    result: Err(PollError::Timeout),
+                };
+                if let Err(e) = self.registry.observe(obs).await {
+                    tracing::warn!(
+                        node = node.node_id.as_str(),
+                        code = e.code(),
+                        "push timeout not recorded"
+                    );
+                }
+            }
+            return node.public.then_some((node, result));
+        }
         let (mut peer, result) = match poller::poll(&self.probe, &node).await {
             Ok((peer, confirmed)) => (Some(peer), Ok(confirmed)),
             Err(error) => (None, Err(error)),

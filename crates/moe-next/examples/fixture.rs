@@ -25,7 +25,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let client_key = KeyPair::generate()?;
     let client =
         CertificateParams::new(vec!["control.invalid".into()])?.signed_by(&client_key, &issuer)?;
-    let probe = Probe::new(
+    let probe = Probe::fixture(
         ca.pem().as_bytes(),
         format!("{}{}", client.pem(), client_key.serialize_pem()).as_bytes(),
     )?;

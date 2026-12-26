@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 
 #[derive(Clone, Default)]
-pub struct Probe(Option<(Client, Arc<Semaphore>)>);
+pub struct Probe(Option<(Client, Arc<Semaphore>)>, bool);
 pub struct Proof {
     pub durable_at: i64,
     pub sampled: i64,
@@ -22,6 +22,12 @@ enum Mode {
 }
 
 impl Probe {
+    pub fn allows_fixture(&self) -> bool {
+        self.1
+    }
+    pub fn enabled(&self) -> bool {
+        self.0.is_some()
+    }
     pub fn configured(security: &Security) -> StartupResult<Self> {
         Self::load(security, Mode::Startup)
     }
@@ -57,12 +63,18 @@ impl Probe {
             .as_ref()
             .ok_or_else(|| Field::ProbeCa.invalid())?;
         let ca = std::fs::read(path).map_err(|_| Field::ProbeCa.invalid())?;
-        Self::new(&ca, pem.as_bytes())
+        Self::client(
+            Self::roots(&ca).ok_or_else(|| Field::ProbeCa.invalid())?,
+            pem.as_bytes(),
+        )
     }
 
-    pub fn new(ca: &[u8], pem: &[u8]) -> StartupResult<Self> {
+    /// Explicit loopback-only fixture constructor. Never used by configured listeners.
+    pub fn fixture(ca: &[u8], pem: &[u8]) -> StartupResult<Self> {
         let certs = Self::roots(ca).ok_or_else(|| Field::ProbeCa.invalid())?;
-        Self::client(certs, pem)
+        let mut probe = Self::client(certs, pem)?;
+        probe.1 = true;
+        Ok(probe)
     }
 
     fn roots(ca: &[u8]) -> Option<Vec<Certificate>> {
@@ -91,7 +103,7 @@ impl Probe {
             .tls_info(true)
             .build()
             .map_err(|_| Secret::ProbePem.invalid())?;
-        Ok(Self(Some((client, Arc::new(Semaphore::new(8))))))
+        Ok(Self(Some((client, Arc::new(Semaphore::new(8)))), false))
     }
     pub async fn check(&self, node: &Node, now: i64) -> Result<Proof> {
         let (_, slots) = self.0.as_ref().ok_or(Error::Unavailable)?;
@@ -102,7 +114,10 @@ impl Probe {
     pub(crate) async fn fetch(&self, node: &Node) -> Result<Vec<u8>> {
         let (client, _) = self.0.as_ref().ok_or(Error::Unavailable)?;
         let mut response = client
-            .get(format!("https://{}/snapshot", node.snapshot_addr))
+            .get(format!(
+                "https://{}/snapshot",
+                node.endpoint.address().ok_or(Error::Forbidden)?
+            ))
             .send()
             .await
             .map_err(|_| Error::Unavailable)?;
@@ -111,7 +126,12 @@ impl Probe {
             .get::<TlsInfo>()
             .and_then(TlsInfo::peer_certificate)
             .ok_or(Error::Forbidden)?;
-        if !node.auth_fp.matches(Fingerprint::hash(leaf).as_str()) {
+        if !node
+            .auth_fp
+            .as_ref()
+            .ok_or(Error::Forbidden)?
+            .matches(Fingerprint::hash(leaf).as_str())
+        {
             return Err(Error::Forbidden);
         }
         if response.status() != 200 {

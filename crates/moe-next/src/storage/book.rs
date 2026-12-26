@@ -183,7 +183,7 @@ pub(super) async fn anchors(
     use evidence::Column as E;
     use receipts::Column as R;
     let id = node.node_id.as_str();
-    let instance = node.instance_id.as_str();
+    let instance = node.instance()?.as_str();
     let rows = evidence::Entity::find()
         .filter(E::NodeId.eq(id))
         .filter(E::InstanceId.eq(instance))
@@ -215,7 +215,7 @@ pub(super) async fn anchors(
             last_second: receipt.last_second,
         };
         let sample = Sample {
-            instance_id: node.instance_id.clone(),
+            instance_id: node.instance()?.clone(),
             generation: e.generation,
             sample_seq: e.sample_seq,
             sampled_at_s: e.sampled_at_s,

@@ -34,6 +34,11 @@ pub enum Secret {
     )]
     GatewayKey,
     #[strum(
+        serialize = "MOE_INGEST__ORIGIN_KEY",
+        message = "expected 32 to 256 visible ASCII characters"
+    )]
+    OriginKey,
+    #[strum(
         serialize = "MOE_PROBE_PEM",
         message = "expected a PEM certificate chain and matching private key paired with MOE_PROBE_CA_PEM or security.probe_ca"
     )]
@@ -56,7 +61,7 @@ impl Secret {
             return Ok(None);
         };
         Ok(Some(match self {
-            Self::GatewayKey => value,
+            Self::GatewayKey | Self::OriginKey => value,
             Self::ProbeCaPem if value.is_empty() => return Ok(None),
             Self::ProbePem | Self::ProbeCaPem | Self::IssuerCaPem => {
                 normalize_pem(value).ok_or_else(|| self.invalid())?
@@ -172,6 +177,8 @@ pub struct Settings {
     pub(crate) logging: crate::logging::Settings,
     #[serde(default)]
     pub tsdb: crate::tsdb::Settings,
+    #[serde(default)]
+    pub ingest: Ingest,
     pub public: Listener,
     pub internal: InternalListener,
     #[schemars(with = "String", regex(pattern = "^(sqlite|postgres|postgresql)://.+"))]
@@ -197,14 +204,30 @@ pub struct InternalListener {
 pub struct Security {
     #[schemars(with = "String")]
     pub origin: AdminOrigin,
-    #[schemars(with = "String")]
-    pub allowed_cidr: Ipv4Net,
+    #[schemars(with = "Option<String>")]
+    pub allowed_cidr: Option<Ipv4Net>,
     #[serde(default)]
     #[schemars(with = "Vec<String>")]
     pub additional_cidrs: Vec<Ipv4Net>,
     pub probe_ca: Option<PathBuf>,
     #[schemars(with = "Option<String>")]
     pub central_fingerprint: Option<Fingerprint>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ingest {
+    pub listen: std::net::SocketAddr,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) origin_key: Option<Fingerprint>,
+}
+impl Default for Ingest {
+    fn default() -> Self {
+        Self {
+            listen: ([127, 0, 0, 1], 8082).into(),
+            origin_key: None,
+        }
+    }
 }
 fn allowed_internal_host(host: IpAddr, allow_non_loopback: bool) -> bool {
     if host.is_loopback() {
@@ -260,6 +283,18 @@ pub fn load() -> StartupResult<Settings> {
     if !allowed_internal_host(settings.internal.host, settings.internal.allow_non_loopback) {
         return Err(Field::InternalHost.invalid());
     }
+    if settings.ingest.listen.port() == 0 {
+        return Err(Field::Ingest.invalid());
+    }
+    settings.ingest.origin_key = Secret::OriginKey
+        .read()?
+        .map(|key| {
+            if !(32..=256).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(Secret::OriginKey.invalid());
+            }
+            Ok(Fingerprint::hash(key.as_bytes()))
+        })
+        .transpose()?;
     settings.logging.validate()?;
     settings.issuer = crate::issuer::Authority::load()?;
     Ok(settings)

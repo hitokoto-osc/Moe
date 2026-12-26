@@ -38,7 +38,7 @@ use utoipa::OpenApi;
         admin::resume,
         admin::retire,
         admin::rotate,
-        admin::issue,
+        admin::issue,admin::issue_token,admin::revoke_token,
     ),
     components(schemas(
         Session,
@@ -68,8 +68,8 @@ use utoipa::OpenApi;
         Rotation,
         crate::issuer::IssueRequest,
         crate::issuer::IssuedCertificate,
-        Receipt,
-        Node,
+        Receipt,IssuedToken,
+        Node,NodeDetail,EndpointMode,Preflight,
     ))
 )]
 pub struct AdminApiDoc;

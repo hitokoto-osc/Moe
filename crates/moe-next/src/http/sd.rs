@@ -18,6 +18,7 @@ pub fn routes() -> Router<Control> {
 }
 async fn discover(State(c): State<Control>, machine: Machine) -> Reply<Vec<Group>> {
     let result = match machine {
+        Machine::Push { .. } => return Err(crate::registry::Error::Forbidden),
         Machine::Central => targets(&c.registry.list().await?, None),
         Machine::Node { id, fp } => {
             let node = c.registry.edge(&id, &fp).await?;
@@ -35,7 +36,7 @@ async fn register(
 ) -> Reply<Receipt> {
     let (actor, fp) = machine.bind(&e.node_id)?;
     let id = e.node_id.clone();
-    let action = Action::Create(e, fp, Some(hash));
+    let action = Action::Create(e, Some(fp), Some(hash));
     Ok(c.commit(cond.command(actor, id, action))
         .await?
         .status(StatusCode::ACCEPTED))

@@ -6,6 +6,7 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub auth_fp: String,
     pub node_id: String,
+    pub kind: crate::CredentialKind,
     pub expires_at: Option<i64>,
 }
 

@@ -32,6 +32,8 @@ pub fn routes() -> Router<Control> {
         .route("/nodes/{id}/retire", post(retire))
         .route("/nodes/{id}/rotate", post(rotate))
         .route("/nodes/{id}/issue", post(issue))
+        .route("/nodes/{id}/issue-token", post(issue_token))
+        .route("/nodes/{id}/revoke-token", post(revoke_token))
 }
 
 #[utoipa::path(
@@ -121,14 +123,21 @@ pub(super) async fn preview(
     operation_id = "listNodes",
     tag = "admin",
     responses(
-        (status = 200, description = "All registered nodes", body = [Node]),
+        (status = 200, description = "All registered nodes", body = [NodeDetail]),
         (status = 401, description = "Unauthorized", body = Failure),
         (status = 403, description = "Forbidden", body = Failure),
         (status = 503, description = "Registry unavailable", body = Failure),
     )
 )]
-pub(super) async fn nodes(_: Session, State(c): State<Control>) -> Reply<Vec<Node>> {
-    Ok(TypedResponse::ok(c.registry.list().await?))
+pub(super) async fn nodes(_: Session, State(c): State<Control>) -> Reply<Vec<NodeDetail>> {
+    Ok(TypedResponse::ok(
+        c.registry
+            .list()
+            .await?
+            .into_iter()
+            .map(NodeDetail::from)
+            .collect(),
+    ))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -145,7 +154,7 @@ pub(super) struct NodePath {
     tag = "admin",
     params(NodePath),
     responses(
-        (status = 200, description = "Node detail", body = Node),
+        (status = 200, description = "Node detail", body = NodeDetail),
         (status = 401, description = "Unauthorized", body = Failure),
         (status = 403, description = "Forbidden", body = Failure),
         (status = 404, description = "Node not found", body = Failure),
@@ -156,10 +165,10 @@ pub(super) async fn node(
     _: Session,
     State(c): State<Control>,
     Path(path): Path<NodePath>,
-) -> Reply<Node> {
+) -> Reply<NodeDetail> {
     let n = c.registry.node(&path.id).await?;
     let rev = n.revision;
-    Ok(TypedResponse::ok(n).etag(rev))
+    Ok(TypedResponse::ok(NodeDetail::from(n)).etag(rev))
 }
 
 #[utoipa::path(
@@ -267,7 +276,11 @@ pub(super) async fn issue(
     if node.state == Lifecycle::Retired {
         return Err(Error::Conflict);
     }
-    let leaf = issuer.issue(&node.node_id, *node.snapshot_addr.ip(), data.validity_days)?;
+    let leaf = issuer.issue(
+        &node.node_id,
+        *node.endpoint.address().ok_or(Error::Conflict)?.ip(),
+        data.validity_days,
+    )?;
     // The writer rechecks the revision under lock. A fresh key changes the
     // command digest, so a concurrent duplicate can never replay a receipt.
     let rotation = Rotation {
@@ -376,3 +389,63 @@ endpoint!(
     Rotation,
     Rotate
 );
+
+endpoint!(
+    revoke_token,
+    post,
+    "/admin/api/v1/nodes/{id}/revoke-token",
+    "revokeNodeToken",
+    Note,
+    RevokeToken
+);
+#[utoipa::path(
+    post,
+    path = "/admin/api/v1/nodes/{id}/issue-token",
+    operation_id = "issueNodeToken",
+    tag = "admin",
+    params(
+        NodePath,
+        ("X-CSRF-Token" = String, Header, description = "CSRF token from current session"),
+        ("Idempotency-Key" = CommandKey, Header, description = "Single-use command key. A replay never returns a private key."),
+        ("If-Match" = String, Header, description = "Expected node revision ETag"),
+    ),
+    request_body = Note,
+    responses(
+        (status=200,description="One-time push token and committed revision",body=IssuedToken),
+        (status = 400, description = "Invalid request or node identity", body = Failure),
+        (status = 401, description = "Unauthorized", body = Failure),
+        (status = 403, description = "Forbidden or invalid CSRF token", body = Failure),
+        (status = 404, description = "Node not found", body = Failure),
+        (status = 409, description = "Retired node or reused command key", body = Failure),
+        (status = 412, description = "Stale revision, including a replay after successful issuance", body = Failure),
+        (status = 428, description = "Missing precondition header", body = Failure),
+        (status = 503, description = "Registry unavailable", body = Failure),
+    )
+)]
+pub(super) async fn issue_token(
+    s: Session,
+    State(c): State<Control>,
+    Path(path): Path<NodePath>,
+    cond: Conditions,
+    Payload(data): Payload<Note>,
+) -> Reply<IssuedToken> {
+    let node = c.registry.node(&path.id).await?;
+    cond.require_revision(node.revision)?;
+    if node.endpoint != EndpointMode::EdgePush || node.state == Lifecycle::Retired {
+        return Err(Error::Conflict);
+    }
+    let (token, auth_fp) = PushToken::issue(&path.id)?;
+    let receipt = c
+        .registry
+        .apply(cond.command(
+            s.actor(),
+            path.id,
+            Action::IssueToken(Rotation {
+                reason: data.reason,
+                auth_fp,
+            }),
+        ))
+        .await?;
+    let revision = receipt.revision;
+    Ok(TypedResponse::ok(IssuedToken { receipt, token }).etag(revision))
+}

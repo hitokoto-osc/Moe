@@ -4,6 +4,7 @@ mod m20261224_000001_registry;
 mod m20261224_000002_heartbeat;
 mod m20261224_081718_snapshot_archive;
 mod m20261224_093050_ledger_publication;
+mod m20261226_000001_ingest;
 
 pub const HEARTBEAT_WINDOW: i64 = 32;
 
@@ -56,6 +57,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261224_000002_heartbeat::Migration),
             Box::new(m20261224_081718_snapshot_archive::Migration),
             Box::new(m20261224_093050_ledger_publication::Migration),
+            Box::new(m20261226_000001_ingest::Migration),
         ]
     }
 }

@@ -36,6 +36,9 @@ import type {
     IssueNodeCertificateData,
     IssueNodeCertificateErrors,
     IssueNodeCertificateResponses,
+    IssueNodeTokenData,
+    IssueNodeTokenErrors,
+    IssueNodeTokenResponses,
     ListGapsData,
     ListGapsErrors,
     ListGapsResponses,
@@ -54,6 +57,9 @@ import type {
     RetireNodeData,
     RetireNodeErrors,
     RetireNodeResponses,
+    RevokeNodeTokenData,
+    RevokeNodeTokenErrors,
+    RevokeNodeTokenResponses,
     RotateNodeData,
     RotateNodeErrors,
     RotateNodeResponses,
@@ -68,12 +74,14 @@ import {
     zGetNodeResponse,
     zGetSessionResponse,
     zIssueNodeCertificateResponse,
+    zIssueNodeTokenResponse,
     zListGapsResponse,
     zListNodesResponse,
     zListTargetsResponse,
     zListWatermarksResponse,
     zResumeNodeResponse,
     zRetireNodeResponse,
+    zRevokeNodeTokenResponse,
     zRotateNodeResponse,
 } from "./zod.gen";
 
@@ -269,6 +277,24 @@ export const issueNodeCertificate = <ThrowOnError extends boolean = false>(
         },
     });
 
+export const issueNodeToken = <ThrowOnError extends boolean = false>(
+    options: Options<IssueNodeTokenData, ThrowOnError>,
+): RequestResult<IssueNodeTokenResponses, IssueNodeTokenErrors, ThrowOnError> =>
+    (options.client ?? client).post<
+        IssueNodeTokenResponses,
+        IssueNodeTokenErrors,
+        ThrowOnError
+    >({
+        responseValidator: async (data) =>
+            await zIssueNodeTokenResponse.parseAsync(data),
+        url: "/admin/api/v1/nodes/{id}/issue-token",
+        ...options,
+        headers: {
+            "Content-Type": "application/json",
+            ...options.headers,
+        },
+    });
+
 export const resumeNode = <ThrowOnError extends boolean = false>(
     options: Options<ResumeNodeData, ThrowOnError>,
 ): RequestResult<ResumeNodeResponses, ResumeNodeErrors, ThrowOnError> =>
@@ -298,6 +324,28 @@ export const retireNode = <ThrowOnError extends boolean = false>(
         responseValidator: async (data) =>
             await zRetireNodeResponse.parseAsync(data),
         url: "/admin/api/v1/nodes/{id}/retire",
+        ...options,
+        headers: {
+            "Content-Type": "application/json",
+            ...options.headers,
+        },
+    });
+
+export const revokeNodeToken = <ThrowOnError extends boolean = false>(
+    options: Options<RevokeNodeTokenData, ThrowOnError>,
+): RequestResult<
+    RevokeNodeTokenResponses,
+    RevokeNodeTokenErrors,
+    ThrowOnError
+> =>
+    (options.client ?? client).post<
+        RevokeNodeTokenResponses,
+        RevokeNodeTokenErrors,
+        ThrowOnError
+    >({
+        responseValidator: async (data) =>
+            await zRevokeNodeTokenResponse.parseAsync(data),
+        url: "/admin/api/v1/nodes/{id}/revoke-token",
         ...options,
         headers: {
             "Content-Type": "application/json",

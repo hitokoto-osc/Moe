@@ -145,10 +145,10 @@ async fn consume(
         .col_expr(C::ConsumedAt, Expr::val(now))
         .filter(C::TokenHash.eq(hash.as_str()))
         .filter(C::NodeId.eq(e.node_id.as_str()))
-        .filter(C::InstanceId.eq(e.instance_id.as_str()))
+        .filter(C::InstanceId.eq(e.instance_id.as_ref().ok_or(Error::Invalid)?.as_str()))
         .filter(C::SourceId.eq(e.source_id.as_str()))
         .filter(C::AuthFp.eq(fp.as_str()))
-        .filter(C::SnapshotAddr.eq(e.snapshot_addr.to_string()))
+        .filter(C::SnapshotAddr.eq(e.snapshot_addr.ok_or(Error::Invalid)?.to_string()))
         .filter(C::ExpiresAt.gt(now))
         .filter(C::ConsumedAt.is_null())
         .filter(C::RevokedAt.is_null())
@@ -210,14 +210,14 @@ async fn mutate(
         Action::Grant(g) if current.is_none() => return grant(tx, g, now).await,
         Action::Create(e, fp, token) if current.is_none() => {
             if let Some(hash) = token {
-                consume(tx, e, fp, hash, now).await?
+                consume(tx, e, fp.as_ref().ok_or(Error::Invalid)?, hash, now).await?
             }
-            Node::new(e, fp, now)
+            Node::new(e, fp.clone(), now)?
         }
         Action::Grant(_) | Action::Create(..) => return Err(Error::Conflict),
         Action::Heartbeat(b, _) => {
             let n = current.ok_or(Error::Missing)?;
-            if n.instance_id != b.instance_id || n.state == Lifecycle::Retired {
+            if n.instance_id.as_ref() != Some(&b.instance_id) || n.state == Lifecycle::Retired {
                 return Err(Error::Forbidden);
             }
             update_status(
@@ -235,12 +235,40 @@ async fn mutate(
             let mut n = current.ok_or(Error::Missing)?;
             n.change(action, now)?;
             if matches!(action, Action::Approve(_) | Action::Resume(_)) {
-                let p = proof
-                    .filter(|p| now - p.sampled <= 10)
-                    .ok_or(Error::Conflict)?;
+                let p = match n.endpoint {
+                    EndpointMode::CentralScrape { .. } => proof
+                        .filter(|p| (0..=10).contains(&(now - p.sampled)))
+                        .ok_or(Error::Conflict)?,
+                    EndpointMode::EdgePush => super::push::approve(tx, &mut n, now).await?,
+                };
                 update_status(tx, &n.node_id, StatusChange::Checked(p)).await?;
             }
-            if matches!(action, Action::Rotate(_)) {
+            if matches!(action, Action::RevokeToken(_) | Action::IssueToken(_)) {
+                use status::Column as S;
+                status::Entity::update_many()
+                    .filter(S::NodeId.eq(c.id.as_str()))
+                    .col_expr(S::PreflightSeenAt, Expr::val(None::<i64>))
+                    .exec(tx)
+                    .await?;
+            }
+            if matches!(
+                action,
+                Action::RevokeToken(_)
+                    | Action::Delete(_)
+                    | Action::Retire(_)
+                    | Action::IssueToken(_)
+            ) {
+                let mut revoke =
+                    creds::Entity::update_many().filter(creds::Column::NodeId.eq(c.id.as_str()));
+                if matches!(action, Action::IssueToken(_)) {
+                    revoke = revoke.filter(creds::Column::ExpiresAt.is_not_null());
+                }
+                revoke
+                    .col_expr(creds::Column::ExpiresAt, Expr::val(now))
+                    .exec(tx)
+                    .await?;
+            }
+            if matches!(action, Action::Rotate(_) | Action::IssueToken(_)) {
                 creds::Entity::update_many()
                     .col_expr(creds::Column::ExpiresAt, Expr::val(now + 300))
                     .filter(creds::Column::NodeId.eq(c.id.as_str()))
@@ -262,9 +290,17 @@ async fn mutate(
             n
         }
     };
-    if matches!(c.action, Action::Create(..) | Action::Rotate(_)) {
+    if matches!(
+        c.action,
+        Action::Create(..) | Action::Rotate(_) | Action::IssueToken(_)
+    ) && let Some(fp) = &node.auth_fp
+    {
         creds::Entity::insert(creds::ActiveModel {
-            auth_fp: Set(node.auth_fp.as_str().to_owned()),
+            auth_fp: Set(fp.as_str().to_owned()),
+            kind: Set(match node.endpoint {
+                EndpointMode::EdgePush => entity::CredentialKind::PushToken,
+                EndpointMode::CentralScrape { .. } => entity::CredentialKind::MtlsCert,
+            }),
             node_id: Set(c.id.as_str().to_owned()),
             ..Default::default()
         })
@@ -277,13 +313,13 @@ async fn mutate(
         name: Set(node.name.as_str().to_owned()),
         region: Set(node.region.as_str().to_owned()),
         server_id: Set(node.server_id.as_str().to_owned()),
-        instance_id: Set(node.instance_id.as_str().to_owned()),
-        snapshot_addr: Set(node.snapshot_addr.to_string()),
+        instance_id: Set(node.instance_id.as_ref().map(|i| i.as_str().to_owned())),
+        snapshot_addr: Set(node.endpoint.address().map(|a| a.to_string())),
         metrics_target: Set(node.target().to_string()),
-        mode: Set(node.mode),
+        mode: Set(node.endpoint.mode()),
         weight: Set(node.weight.get().into()),
         public: Set(node.public.into()),
-        auth_fp: Set(node.auth_fp.as_str().to_owned()),
+        auth_fp: Set(node.auth_fp.as_ref().map(|fp| fp.as_str().to_owned())),
         source_id: Set(node.source_id.as_str().to_owned()),
         state: Set(node.state),
         valid_from: Set(now),

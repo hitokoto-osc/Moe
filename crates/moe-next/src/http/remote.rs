@@ -24,7 +24,18 @@ pub(super) async fn write(
     machine: Machine,
     req: Request,
 ) -> Result<Accepted> {
-    let _slot = state.forwarder.reserve()?;
+    if !matches!(machine, Machine::Central) {
+        return Err(Error::Forbidden);
+    }
+    forward(&state.forwarder, &state.registry, machine, req).await
+}
+pub(super) async fn forward(
+    forwarder: &crate::tsdb::Forwarder,
+    registry: &crate::registry::Registry,
+    machine: Machine,
+    req: Request,
+) -> Result<Accepted> {
+    let _slot = forwarder.reserve()?;
     for (key, value) in [
         (header::CONTENT_TYPE, MEDIA),
         (header::CONTENT_ENCODING, ENCODING),
@@ -41,9 +52,8 @@ pub(super) async fn write(
     .await
     .map_err(|_| Error::Unavailable)?
     .map_err(|_| Error::Invalid)?;
-    state
-        .forwarder
-        .send(machine, state.registry.inventory()?, bytes, now()?)
+    forwarder
+        .send(machine, registry.inventory()?, bytes, now()?)
         .await?;
     Ok(Accepted)
 }

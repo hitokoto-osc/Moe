@@ -18,13 +18,13 @@ fn node() -> Node {
     let enrollment: Enrollment = serde_json::from_str(
         r#"{
         "node_id":"n01","server_id":"tw01","source_id":"disk-1",
-        "instance_id":"0123456789abcdef0123456789abcdef","name":"North",
-        "region":"TW","mode":"edge_push","snapshot_addr":"10.24.0.1:9443",
+        "name":"North",
+        "region":"TW","mode":"edge_push",
         "weight":1,"public":true,"reason":"setup"
     }"#,
     )
     .unwrap();
-    Node::new(&enrollment, &Fingerprint::hash(b"fixture"), 100)
+    Node::new(&enrollment, None, 100).unwrap()
 }
 fn reason() -> Reason {
     "maintenance".to_string().try_into().unwrap()
@@ -65,7 +65,35 @@ fn discovery_is_scoped_and_independent_of_health() {
     n.state = Lifecycle::Draining;
     assert_eq!(edge(&n).len(), 1);
     assert!(targets(std::slice::from_ref(&n), None).is_empty());
-    n.mode = Mode::CentralScrape;
+    n.endpoint = EndpointMode::CentralScrape {
+        snapshot_addr: "10.24.0.1:9443".parse().unwrap(),
+    };
     assert!(edge(&n).is_empty());
     assert_eq!(targets(&[n], None).len(), 1);
+}
+
+#[test]
+fn push_tokens_are_node_scoped_and_not_certificates() {
+    let id: NodeId = "node_id_with_under_scores".to_string().try_into().unwrap();
+    let (token, fp) = PushToken::issue(&id).unwrap();
+    let bytes = zeroize::Zeroizing::new(serde_json::to_string(&token).unwrap());
+    let raw = bytes.trim_matches('"');
+    let (subject, actual) = PushToken::identify(raw).unwrap();
+    assert_eq!(subject, id);
+    assert!(fp.matches(actual.as_str()));
+    assert!(PushToken::identify(fp.as_str()).is_err());
+    assert!(PushToken::identify(&raw[..raw.len() - 1]).is_err());
+    assert!(!fp.matches(PushToken::issue(&id).unwrap().1.as_str()));
+}
+#[test]
+fn only_scrape_accepts_an_address() {
+    let addr = "10.24.0.1:9443".parse().unwrap();
+    assert!(EndpointMode::parse(Mode::EdgePush, Some(addr)).is_err());
+    assert!(EndpointMode::parse(Mode::CentralScrape, None).is_err());
+    assert_eq!(
+        EndpointMode::parse(Mode::CentralScrape, Some(addr))
+            .unwrap()
+            .address(),
+        Some(addr)
+    );
 }

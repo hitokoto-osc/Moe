@@ -1826,6 +1826,7 @@ dependencies = [
  "config",
  "entity",
  "futures-util",
+ "getrandom 0.4.4",
  "headers",
  "hex",
  "hmac 0.12.1",

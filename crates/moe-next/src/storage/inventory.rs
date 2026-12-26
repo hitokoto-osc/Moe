@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Inventory {
+    push_nodes: HashMap<String, Node>,
     intervals: HashMap<String, Vec<Interval>>,
     credentials: HashMap<String, Vec<(Fingerprint, Option<i64>)>>,
 }
@@ -16,6 +17,19 @@ struct Interval {
     mode: Mode,
 }
 impl Inventory {
+    pub fn authorize_push(&self, id: &NodeId, fp: &Fingerprint, now: i64) -> Result<&Node> {
+        let n = self
+            .push_nodes
+            .get(id.as_str())
+            .ok_or(Error::Unauthorized)?;
+        if !self.credentials.get(id.as_str()).is_some_and(|list| {
+            list.iter()
+                .any(|(expected, end)| end.is_none_or(|t| now < t) && expected.matches(fp.as_str()))
+        }) {
+            return Err(Error::Unauthorized);
+        }
+        Ok(n)
+    }
     pub fn allow(&self, id: &NodeId, machine: &Machine, at: i64, now: i64) -> Result<()> {
         let history = self.intervals.get(id.as_str()).ok_or(Error::Forbidden)?;
         let current = history
@@ -31,16 +45,10 @@ impl Inventory {
         }
         match (machine, row.mode) {
             (Machine::Central, Mode::CentralScrape) => Ok(()),
-            (Machine::Node { id: subject, fp }, Mode::EdgePush)
-                if id == subject
-                    && self.credentials.get(id.as_str()).is_some_and(|list| {
-                        list.iter().any(|(expected, expiry)| {
-                            expiry.is_none_or(|t| now < t) && expected.matches(fp.as_str())
-                        })
-                    }) =>
-            {
-                Ok(())
-            }
+            (Machine::Push { id: subject, fp }, Mode::EdgePush) if id == subject => self
+                .authorize_push(id, fp, now)
+                .map(|_| ())
+                .map_err(|_| Error::Forbidden),
             _ => Err(Error::Forbidden),
         }
     }
@@ -71,10 +79,19 @@ impl Reader {
                 from: n.valid_from,
                 to: end,
                 active: matches!(n.state, Lifecycle::Active | Lifecycle::Draining),
-                mode: n.mode,
+                mode: n.endpoint.mode(),
             });
+            if end.is_none()
+                && n.endpoint == EndpointMode::EdgePush
+                && n.state != Lifecycle::Retired
+            {
+                snapshot.push_nodes.insert(n.node_id.as_str().to_owned(), n);
+            }
         }
         for credential in creds::Entity::find().all(&tx).await? {
+            if credential.kind != entity::CredentialKind::PushToken {
+                continue;
+            }
             snapshot
                 .credentials
                 .entry(credential.node_id)

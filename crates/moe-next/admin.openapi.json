@@ -1178,6 +1178,154 @@
         }
       }
     },
+    "/admin/api/v1/nodes/{id}/issue-token": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "issueNodeToken",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Node identifier",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/NodeId"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from current session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Single-use command key. A replay never returns a private key.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CommandKey"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "Expected node revision ETag",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Note"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One-time push token and committed revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or node identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden or invalid CSRF token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Node not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Retired node or reused command key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Stale revision, including a replay after successful issuance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Missing precondition header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Registry unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/api/v1/nodes/{id}/resume": {
       "post": {
         "tags": [
@@ -1375,6 +1523,154 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Retirement"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Mutation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden or invalid CSRF token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Node not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict or invalid state transition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Revision mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Missing precondition header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Registry unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/v1/nodes/{id}/revoke-token": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "revokeNodeToken",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Node identifier",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/NodeId"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "CSRF token from current session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Idempotency key for command replay safety",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CommandKey"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "Expected node revision ETag",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Note"
               }
             }
           },
@@ -1845,6 +2141,42 @@
         },
         "additionalProperties": false
       },
+      "EndpointMode": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "edge_push"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "snapshot_addr",
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "central_scrape"
+                ]
+              },
+              "snapshot_addr": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
       "Enrollment": {
         "type": "object",
         "required": [
@@ -1853,8 +2185,6 @@
           "region",
           "server_id",
           "source_id",
-          "instance_id",
-          "snapshot_addr",
           "mode",
           "weight",
           "public",
@@ -1862,7 +2192,14 @@
         ],
         "properties": {
           "instance_id": {
-            "$ref": "#/components/schemas/Instance"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Instance"
+              }
+            ]
           },
           "mode": {
             "$ref": "#/components/schemas/Mode"
@@ -1886,7 +2223,10 @@
             "$ref": "#/components/schemas/NodeId"
           },
           "snapshot_addr": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "example": "10.24.0.1:9443"
           },
           "source_id": {
@@ -2085,6 +2425,21 @@
           }
         }
       },
+      "IssuedToken": {
+        "type": "object",
+        "required": [
+          "receipt",
+          "token"
+        ],
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/Receipt"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
       "Label": {
         "type": "string",
         "maxLength": 96,
@@ -2121,12 +2476,16 @@
           },
           {
             "type": "object",
-            "required": [
-              "auth_fp"
-            ],
             "properties": {
               "auth_fp": {
-                "$ref": "#/components/schemas/Fingerprint"
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Fingerprint"
+                  }
+                ]
               }
             }
           }
@@ -2183,6 +2542,43 @@
         ]
       },
       "Node": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/NodeState"
+          },
+          {
+            "type": "object",
+            "required": [
+              "mode",
+              "snapshot_addr",
+              "instance_id",
+              "auth_fp"
+            ],
+            "properties": {
+              "auth_fp": {
+                "type": "string"
+              },
+              "instance_id": {
+                "type": "string"
+              },
+              "mode": {
+                "$ref": "#/components/schemas/Mode"
+              },
+              "snapshot_addr": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "Preserve the flat display fields for the existing client. Unbound values\nrender as empty strings. Push digests are never exposed as certificates."
+      },
+      "NodeId": {
+        "type": "string",
+        "maxLength": 64,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9._-]+$"
+      },
+      "NodeState": {
         "type": "object",
         "required": [
           "node_id",
@@ -2191,10 +2587,7 @@
           "region",
           "server_id",
           "source_id",
-          "instance_id",
-          "auth_fp",
-          "snapshot_addr",
-          "mode",
+          "endpoint",
           "weight",
           "public",
           "state",
@@ -2208,9 +2601,6 @@
               "null"
             ],
             "format": "int64"
-          },
-          "auth_fp": {
-            "$ref": "#/components/schemas/Fingerprint"
           },
           "down_since": {
             "type": [
@@ -2233,15 +2623,15 @@
             ],
             "format": "int64"
           },
+          "endpoint": {
+            "$ref": "#/components/schemas/EndpointMode"
+          },
           "heartbeat_at": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64"
-          },
-          "instance_id": {
-            "$ref": "#/components/schemas/Instance"
           },
           "last_error": {
             "oneOf": [
@@ -2260,8 +2650,12 @@
             ],
             "format": "int64"
           },
-          "mode": {
-            "$ref": "#/components/schemas/Mode"
+          "last_report_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           },
           "name": {
             "$ref": "#/components/schemas/Label"
@@ -2271,6 +2665,16 @@
           },
           "offline": {
             "type": "boolean"
+          },
+          "preflight": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Preflight"
+              }
+            ]
           },
           "public": {
             "type": "boolean"
@@ -2290,10 +2694,6 @@
           },
           "server_id": {
             "$ref": "#/components/schemas/NodeId"
-          },
-          "snapshot_addr": {
-            "type": "string",
-            "example": "10.24.0.1:9443"
           },
           "source_id": {
             "$ref": "#/components/schemas/NodeId"
@@ -2319,12 +2719,6 @@
           }
         }
       },
-      "NodeId": {
-        "type": "string",
-        "maxLength": 64,
-        "minLength": 1,
-        "pattern": "^[A-Za-z0-9._-]+$"
-      },
       "Note": {
         "type": "object",
         "required": [
@@ -2346,6 +2740,38 @@
           "invalid_snapshot",
           "evidence_conflict"
         ]
+      },
+      "Preflight": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "server_id",
+          "pending_import",
+          "seen_at"
+        ],
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/Instance"
+          },
+          "lifetime_all": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "pending_import": {
+            "type": "boolean"
+          },
+          "seen_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "server_id": {
+            "$ref": "#/components/schemas/NodeId"
+          }
+        }
       },
       "Reason": {
         "type": "string",

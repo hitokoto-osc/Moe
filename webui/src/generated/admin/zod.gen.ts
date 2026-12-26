@@ -8,6 +8,16 @@ export const zCommandKey = z
     .max(96)
     .regex(/^[A-Za-z0-9._-]+$/);
 
+export const zEndpointMode = z.union([
+    z.object({
+        mode: z.enum(["edge_push"]),
+    }),
+    z.object({
+        mode: z.enum(["central_scrape"]),
+        snapshot_addr: z.string(),
+    }),
+]);
+
 export const zFingerprint = z
     .string()
     .length(64)
@@ -66,6 +76,14 @@ export const zPollError = z.enum([
     "evidence_conflict",
 ]);
 
+export const zPreflight = z.object({
+    instance_id: zInstance,
+    lifetime_all: z.int().gte(0).nullish(),
+    pending_import: z.boolean(),
+    seen_at: z.int(),
+    server_id: zNodeId,
+});
+
 export const zReason = z.string().min(1).max(240);
 
 export const zApproval = z.object({
@@ -82,7 +100,7 @@ export const zEdit = z.object({
 });
 
 export const zEnrollment = z.object({
-    instance_id: zInstance,
+    instance_id: zInstance.nullish(),
     mode: zMode,
     name: zLabel,
     node_id: zNodeId,
@@ -90,7 +108,7 @@ export const zEnrollment = z.object({
     reason: zReason,
     region: zLabel,
     server_id: zNodeId,
-    snapshot_addr: z.string(),
+    snapshot_addr: z.string().nullish(),
     source_id: zNodeId,
     weight: z.int().gte(1).lte(65535),
 });
@@ -113,7 +131,7 @@ export const zIssueRequest = z.object({
 
 export const zManual = zEnrollment.and(
     z.object({
-        auth_fp: zFingerprint,
+        auth_fp: zFingerprint.nullish(),
     }),
 );
 
@@ -134,32 +152,44 @@ export const zFailure = z.object({
     revision: zRevision.nullish(),
 });
 
-export const zNode = z.object({
+export const zNodeState = z.object({
     active_at: z.int().nullish(),
-    auth_fp: zFingerprint,
     down_since: z.int().nullish(),
     drained_at: z.int().nullish(),
     durable_at: z.int().nullish(),
+    endpoint: zEndpointMode,
     heartbeat_at: z.int().nullish(),
-    instance_id: zInstance,
     last_error: zPollError.nullish(),
     last_ok: z.int().nullish(),
-    mode: zMode,
+    last_report_at: z.int().nullish(),
     name: zLabel,
     node_id: zNodeId,
     offline: z.boolean(),
+    preflight: zPreflight.nullish(),
     public: z.boolean(),
     region: zLabel,
     retired_at: z.int().nullish(),
     revision: zRevision,
     server_id: zNodeId,
-    snapshot_addr: z.string(),
     source_id: zNodeId,
     state: zLifecycle,
     valid_from: z.int(),
     version: z.string().nullish(),
     weight: z.int().gte(1).lte(65535),
 });
+
+/**
+ * Preserve the flat display fields for the existing client. Unbound values
+ * render as empty strings. Push digests are never exposed as certificates.
+ */
+export const zNode = zNodeState.and(
+    z.object({
+        auth_fp: z.string(),
+        instance_id: z.string(),
+        mode: zMode,
+        snapshot_addr: z.string(),
+    }),
+);
 
 export const zReceipt = z.object({
     node_id: zNodeId,
@@ -175,6 +205,11 @@ export const zIssuedCertificate = z.object({
     not_before: z.int(),
     private_key_pem: z.string(),
     receipt: zReceipt,
+});
+
+export const zIssuedToken = z.object({
+    receipt: zReceipt,
+    token: z.string(),
 });
 
 export const zRole = z.enum(["node", "central", "admin", "viewer"]);
@@ -321,6 +356,23 @@ export const zIssueNodeCertificatePath = z.object({
  */
 export const zIssueNodeCertificateResponse = zIssuedCertificate;
 
+export const zIssueNodeTokenBody = zNote;
+
+export const zIssueNodeTokenHeaders = z.object({
+    "X-CSRF-Token": z.string(),
+    "Idempotency-Key": zCommandKey,
+    "If-Match": z.string(),
+});
+
+export const zIssueNodeTokenPath = z.object({
+    id: zNodeId,
+});
+
+/**
+ * One-time push token and committed revision
+ */
+export const zIssueNodeTokenResponse = zIssuedToken;
+
 export const zResumeNodeBody = zNote;
 
 export const zResumeNodeHeaders = z.object({
@@ -354,6 +406,23 @@ export const zRetireNodePath = z.object({
  * Mutation receipt
  */
 export const zRetireNodeResponse = zReceipt;
+
+export const zRevokeNodeTokenBody = zNote;
+
+export const zRevokeNodeTokenHeaders = z.object({
+    "X-CSRF-Token": z.string(),
+    "Idempotency-Key": zCommandKey,
+    "If-Match": z.string(),
+});
+
+export const zRevokeNodeTokenPath = z.object({
+    id: zNodeId,
+});
+
+/**
+ * Mutation receipt
+ */
+export const zRevokeNodeTokenResponse = zReceipt;
 
 export const zRotateNodeBody = zRotation;
 

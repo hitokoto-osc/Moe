@@ -2,7 +2,7 @@ use entity::{
     CredentialKind, Lifecycle, Mode, node_credentials as creds, node_registry as nodes,
     node_status_cache as status,
 };
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, SelectExt};
 use sea_orm_migration::prelude::*;
 
 #[derive(DeriveMigrationName)]
@@ -23,26 +23,38 @@ const FIELDS: [(status::Column, bool); 9] = {
     ]
 };
 
-// Rebuild only indexed columns. SQLite STRICT has no ALTER COLUMN DROP NOT NULL.
+pub(super) const INCOMPATIBLE_HISTORY: &str =
+    "cannot convert edge push history between incompatible protocols";
+
 // The outer migration transaction covers the copy, constraints and history entry.
 async fn endpoint_columns(m: &SchemaManager<'_>, up: bool) -> Result<(), DbErr> {
     use nodes::Column as C;
     let db = m.get_connection();
     if nodes::Entity::find()
         .filter(C::Mode.eq(Mode::EdgePush))
-        .one(db)
+        .exists(db)
         .await?
-        .is_some()
     {
-        return Err(DbErr::Custom(
-            "cannot convert edge push history between incompatible protocols".into(),
-        ));
+        return Err(DbErr::Custom(INCOMPATIBLE_HISTORY.into()));
     }
-    for (col, name) in [
+    let columns = [
         (C::InstanceId, "unique_instance"),
         (C::SnapshotAddr, "unique_endpoint"),
         (C::AuthFp, "unique_leaf"),
-    ] {
+    ];
+    if m.get_database_backend() == DbBackend::Postgres {
+        // Only change nullability. Replacing columns would invalidate dependent
+        // views and discard column grants, comments and non-Moe indexes.
+        let mut alter = Table::alter();
+        alter.table(nodes::Entity);
+        for (col, _) in columns {
+            let mut field = ColumnDef::new(col);
+            alter.modify_column(if up { field.null() } else { field.not_null() });
+        }
+        return m.alter_table(alter).await;
+    }
+    // SQLite STRICT has no ALTER COLUMN DROP NOT NULL.
+    for (col, name) in columns {
         m.drop_index(Index::drop().name(name).table(nodes::Entity).to_owned())
             .await?;
         let staging = Alias::new("staged_value");

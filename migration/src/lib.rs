@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod diagnostic;
+pub use diagnostic::{DatabaseFailure, Stage};
 pub use sea_orm_migration::prelude::*;
 mod m20261224_000001_registry;
 mod m20261224_000002_heartbeat;

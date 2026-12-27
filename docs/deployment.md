@@ -340,6 +340,22 @@ The profile starts the database. The URI selects it for Moe. Verify both
 before proceeding. Changing the URI does not migrate existing data.
 Use an isolated, tested database migration plan for a later switch.
 
+For an existing PostgreSQL database, back it up before upgrading. Start a
+single Moe writer against the primary with a role that owns the existing
+tables. The ingest migration relaxes three endpoint columns in place. It
+preserves their indexes and dependent views. Older `edge_push` history still
+requires an explicit migration plan. Never delete migration records or
+registry history to force an upgrade.
+
+On startup failure, check the stage and SQLSTATE in Moe's diagnostic.
+`connect` and `connect_reader` identify connection setup, while `migrate`
+covers the schema and migration history. For `42501`, verify schema access
+and table ownership. For `42P05` or `26000`, check whether a transaction
+pooler supports protocol-level prepared statements. Try the direct primary
+endpoint or set the SQLx URI parameter `statement-cache-capacity=0`
+(append `&statement-cache-capacity=0` to an existing query string). Keep
+the existing TLS settings. A port number alone does not identify a pooler.
+
 ### Launch and check
 
 ```sh

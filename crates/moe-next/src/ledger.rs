@@ -3,7 +3,7 @@ pub mod model;
 pub mod rollup;
 mod view;
 use crate::{
-    config::Settings,
+    config::{Settings, StartupResult},
     registry::{Error, Registry, Result, now},
     storage::{self, Reader},
     tsdb::{self, Gateway},
@@ -70,7 +70,7 @@ async fn work(db: &Reader, head: &State, t: i64) -> Result<(Vec<rollup::Input>, 
     Ok((inputs, until))
 }
 
-pub async fn operate(task: LedgerTask, s: Settings) -> Result<String> {
+pub async fn operate(task: LedgerTask, s: Settings) -> StartupResult<String> {
     let t = now()?;
     if matches!(task, LedgerTask::Inspect | LedgerTask::Verify) {
         let db = storage::inspect(&s.database).await?;
@@ -79,7 +79,7 @@ pub async fn operate(task: LedgerTask, s: Settings) -> Result<String> {
         } else {
             db.recovery(&receipt(&s.tsdb).await?, t).await?
         };
-        return encode(&state);
+        return encode(&state).map_err(Into::into);
     }
     let (db, mut writer) = storage::open(&s.database).await?;
     let state = match task {
@@ -101,9 +101,9 @@ pub async fn operate(task: LedgerTask, s: Settings) -> Result<String> {
             };
             writer.commit_batch(batch, t).await?
         }
-        LedgerTask::Inspect | LedgerTask::Verify => return Err(Error::Invalid),
+        LedgerTask::Inspect | LedgerTask::Verify => return Err(Error::Invalid.into()),
     };
-    encode(&state)
+    encode(&state).map_err(Into::into)
 }
 
 pub async fn run(

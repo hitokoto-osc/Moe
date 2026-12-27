@@ -1,7 +1,7 @@
 # Deploy Moe and Hitokoto API
 
-Edge push requires **Moe v2.3.0 or later** and **Hitokoto API v3.2.0 or later**.
-The Compose files pin the center to `ghcr.io/hitokoto-osc/moe:2.3.0` and each
+For edge push, use **Moe v2.3.1 or later** with **Hitokoto API v3.2.0 or later**.
+The Compose files pin the center to `ghcr.io/hitokoto-osc/moe:2.3.1` and each
 node to `docker.io/hitokoto/api:3.2.0-telemetry`. For production, use the
 Compose files bundled with the deployed version.
 

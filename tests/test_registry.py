@@ -100,9 +100,13 @@ class Process(unittest.TestCase):
             self.write_snapshot(2, snapshot(2))
             sample = sample.replace("additional_cidrs: []", "additional_cidrs: [127.0.0.2/32]")
         (self.dir / "config.yml").write_text(sample, encoding="utf-8")
+        self.prepare_database()
         self.start()
         self.addCleanup(self.stop)
         self.csrf = self.get(ADMIN + "/session")["csrf_token"]
+
+    def prepare_database(self):
+        """Most process tests exercise a new, empty database."""
 
     def write_snapshot(self, peer, payload):
         tmp = self.dir / "next.json"
@@ -249,6 +253,74 @@ class Process(unittest.TestCase):
 
     def manual(self, **fields):
         return dict(self.enrollment(**fields), auth_fp=self.fp)
+
+
+class IngestUpgrade(Process):
+    def prepare_database(self):
+        result = subprocess.run([BIN / ("examples/registry_v220" + EXE)], cwd=self.dir,
+                                env=dict(os.environ, MOE_TEST_DATABASE=self.database),
+                                capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(4,)])
+        if self.postgres:
+            # Dropping even an empty column fails when a view depends on it.
+            self.sql("CREATE VIEW existing_endpoints AS SELECT instance_id, snapshot_addr, "
+                     "auth_fp FROM node_registry")
+            self.sql("CREATE INDEX existing_idx ON node_registry (instance_id, snapshot_addr)")
+        self.sql(f"""INSERT INTO node_registry
+            (node_id, revision, name, region, server_id, instance_id, snapshot_addr, metrics_target,
+             mode, weight, public, auth_fp, source_id, state, valid_from, changed_by, reason)
+            VALUES ('n01', 1, 'Taipei', 'TW', 'tw01', '{INSTANCE}', '{self.addr}', '{self.addr}',
+                    'central_scrape', 1, 1, '{self.fp}', 'disk-01', 'pending', 1, 'admin', 'install')""")
+        self.sql(f"INSERT INTO node_credentials (node_id, auth_fp) VALUES ('n01', '{self.fp}')")
+        self.sql("""INSERT INTO command_log
+            (actor, command_key, digest, node_id, action, reason, before_revision, after_revision,
+             receipt, committed_at)
+            VALUES ('admin', 'initial', 'fixture', 'n01', 'create', 'install', 0, 1,
+                    '{"node_id":"n01","revision":1,"state":"pending"}', 1)""")
+
+    def test_upgrade_v220(self):
+        self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(5,)])
+        projection = "SELECT instance_id, snapshot_addr, auth_fp FROM "
+        expected = [(INSTANCE, self.addr, self.fp)]
+        self.assertEqual(self.sql(projection + "node_registry"), expected)
+        self.assertEqual(self.sql("SELECT kind FROM node_credentials"), [("mtls_cert",)])
+        if self.postgres:
+            self.assertEqual(self.sql(projection + "existing_endpoints"), expected)
+            self.assertEqual(self.sql("SELECT count(*) FROM pg_indexes WHERE tablename = "
+                                      "'node_registry' AND indexname = 'existing_idx'"), [(1,)])
+        self.stop()
+        self.migrate("down", 4)
+        self.assertEqual(self.sql(projection + "node_registry"), expected)
+        self.migrate("up", 5)
+        self.start()
+        self.csrf = self.get(ADMIN + "/session")["csrf_token"]
+        self.assertEqual(self.get(NODES + "/n01")["instance_id"], INSTANCE)
+        self.new_edge("n02")
+        self.assertEqual(self.sql(projection + "node_registry WHERE node_id = 'n02' AND revision = 1"),
+                         [(None, None, None)])
+
+    def test_failed_upgrade_is_atomic_and_redacted(self):
+        self.stop()
+        self.migrate("down", 4)
+        self.sql("ALTER TABLE node_credentials ADD COLUMN kind TEXT")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MOE_")}
+        env.update(MOE_NEXT_DATABASE=self.database, MOE_GATEWAY_KEY=self.key,
+                   MOE_PUBLIC__PORT=str(self.public), MOE_INTERNAL__PORT=str(self.control),
+                   MOE_INGEST__LISTEN=f"127.0.0.1:{self.ingest}")
+        for program, args in [("moe", []), ("migration", ["up"])]:
+            result = subprocess.run([BIN / (program + EXE), *args], env=env, cwd=self.dir,
+                                    capture_output=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(b"migrate failed" in result.stderr)
+            if self.postgres:
+                self.assertTrue(b"SQLSTATE 42701" in result.stderr)
+            for value in (self.key, self.database, "127.0.0.1", "moetest", urlsplit(self.database).password):
+                if value:
+                    self.assertFalse(value.encode() in result.stdout + result.stderr)
+            self.assertEqual(self.sql("SELECT count(*) FROM seaql_migrations"), [(4,)])
+        self.sql("ALTER TABLE node_credentials DROP COLUMN kind")
+        self.migrate("up", 5)
 
 
 class Logging(Process):
@@ -585,6 +657,7 @@ class Startup(Certificates, unittest.TestCase):
         else:
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue(f"Moe: invalid config: {field} (".encode() in result.stderr, field)
+        return result.stderr
 
     def test_legacy_overrides_and_canonical_diagnostics(self):
         current = dict(MOE_GATEWAY_KEY=secrets.token_hex(32), MOE_SECURITY__ORIGIN=ORIGIN,
@@ -649,9 +722,13 @@ class Startup(Certificates, unittest.TestCase):
         (self.dir / "redaction-marker").touch()
         self.check("MOE_LOGGING__FILE__DIR", launch=True,
                    MOE_LOGGING__FILE__DIR="redaction-marker/log")
-        self.check("MOE_DATABASE", launch=True, MOE_DATABASE="sqlite://redaction-marker/db",
-                   MOE_GATEWAY_KEY=secrets.token_hex(32), MOE_PUBLIC__PORT=str(port()),
-                   MOE_INTERNAL__PORT=str(port()))
+        for url, stage in [("sqlite://redaction-marker/db", b"directory failed"),
+                           (f"postgresql://redaction-marker@127.0.0.1:{port()}/missing", b"connect failed")]:
+            err = self.check("MOE_DATABASE", launch=True, MOE_DATABASE=url,
+                             MOE_GATEWAY_KEY=secrets.token_hex(32), MOE_PUBLIC__PORT=str(port()),
+                             MOE_INGEST__LISTEN=f"127.0.0.1:{port()}", MOE_INTERNAL__PORT=str(port()))
+            self.assertTrue(stage in err)
+            self.assertFalse(b"127.0.0.1" in err)
 
     def test_startup_credentials(self):
         self.check("MOE_GATEWAY_KEY", launch=True)

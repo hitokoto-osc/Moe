@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use migration::{Direction, Migrator, MigratorTrait};
+use migration::{DatabaseFailure, Direction, Migrator, MigratorTrait, Stage};
 use sea_orm::{ConnectOptions, Database};
 use std::{env, process::ExitCode};
 
@@ -22,17 +22,27 @@ async fn main() -> ExitCode {
     opts.sqlx_logging(false)
         .max_connections(1)
         .map_sqlx_sqlite_opts(|o| o.create_if_missing(true).foreign_keys(true));
-    let Ok(db) = Database::connect(opts).await else {
-        eprintln!("Database connection failed");
-        return ExitCode::FAILURE;
-    };
-    if migration::run(&db, direction).await.is_err() {
-        eprintln!("Migration failed");
-        return ExitCode::FAILURE;
+    match apply(opts, direction).await {
+        Ok(count) => {
+            println!("Applied migrations: {count}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Database {error}");
+            ExitCode::FAILURE
+        }
     }
-    let Ok(applied) = Migrator::get_applied_migrations(&db).await else {
-        return ExitCode::FAILURE;
-    };
-    println!("Applied migrations: {}", applied.len());
-    ExitCode::SUCCESS
+}
+
+async fn apply(opts: ConnectOptions, direction: Direction) -> Result<usize, DatabaseFailure> {
+    let db = Database::connect(opts)
+        .await
+        .map_err(|e| DatabaseFailure::classify(Stage::Connect, e))?;
+    migration::run(&db, direction)
+        .await
+        .map_err(|e| DatabaseFailure::classify(Stage::Migrate, e))?;
+    Migrator::get_applied_migrations(&db)
+        .await
+        .map(|applied| applied.len())
+        .map_err(|e| DatabaseFailure::classify(Stage::History, e))
 }

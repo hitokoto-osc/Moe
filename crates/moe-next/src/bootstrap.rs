@@ -43,10 +43,7 @@ pub async fn run(s: Settings, probe: Probe) -> StartupResult<()> {
     let ingest = TcpListener::bind(s.ingest.listen)
         .await
         .map_err(|_| Field::Ingest.invalid())?;
-    let (read, write) = storage::open(&s.database).await.map_err(|_| {
-        Field::Database
-            .problem("could not create the database directory, open or migrate the database, check connectivity and permissions")
-    })?;
+    let (read, write) = storage::open(&s.database).await?;
     let mut allowed = s.security.additional_cidrs;
     allowed.extend(s.security.allowed_cidr);
     let forwarder = crate::tsdb::Forwarder::new(&s.tsdb)?;

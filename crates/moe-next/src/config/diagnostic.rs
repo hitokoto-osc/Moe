@@ -13,7 +13,14 @@ pub struct StartupError(Cause);
 #[derive(Debug)]
 enum Cause {
     Configuration { name: String, hint: &'static str },
+    Database(migration::DatabaseFailure),
     Runtime(Error),
+}
+
+impl From<migration::DatabaseFailure> for StartupError {
+    fn from(error: migration::DatabaseFailure) -> Self {
+        Self(Cause::Database(error))
+    }
 }
 
 impl From<Error> for StartupError {
@@ -26,6 +33,9 @@ impl fmt::Display for StartupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Cause::Configuration { name, hint } => write!(f, "invalid config: {name} ({hint})"),
+            Cause::Database(error) => {
+                write!(f, "invalid config: {} ({error})", Field::Database.name())
+            }
             Cause::Runtime(error) => f.write_str(error.code()),
         }
     }

@@ -17,7 +17,7 @@ RUN pnpm install --frozen-lockfile
 COPY status-ui/ ./
 RUN pnpm run build
 
-FROM rust:1.100.1-trixie AS build
+FROM rust:1.101.0-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY entity/ entity/
